@@ -1,0 +1,9 @@
+*.xcodeproj
+build/
+.DS_Store
+*.p8
+*.p12
+*.mobileprovision
+.env
+# words that must never appear here: one regular expression per line, kept only on the developer's machine
+.public-check.local
