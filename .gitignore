@@ -7,3 +7,9 @@ build/
 .env
 # words that must never appear here: one regular expression per line, kept only on the developer's machine
 .public-check.local
+App/Info.plist
+*.entitlements
+Signing.local.xcconfig
+fastlane/report.xml
+fastlane/README.md
+.build/

@@ -1,0 +1,95 @@
+import XCTest
+@testable import DashKit
+
+final class JSONTests: XCTestCase {
+    func testReadsLeniently() throws {
+        let json = try JSON(data: Data(#"{"ok":true,"n":"12.5","i":3,"list":[{"t":"a"},null],"none":null,"empty":""}"#.utf8))
+        XCTAssertTrue(json["ok"].bool)
+        XCTAssertEqual(json["n"].double, 12.5)
+        XCTAssertEqual(json["i"].int, 3)
+        XCTAssertEqual(json["i"].double, 3)
+        XCTAssertNil(json["i"].string)
+        XCTAssertEqual(json["list"][0]["t"].string, "a")
+        XCTAssertTrue(json["list"][1].isNull)
+        XCTAssertTrue(json["list"][7]["x"]["y"].isNull)
+        XCTAssertTrue(json["none"].isNull)
+        XCTAssertNil(json["empty"].string)
+        XCTAssertNil(json["missing"].int)
+        XCTAssertFalse(json["i"].bool)
+        XCTAssertEqual(json["list"].array.count, 2)
+    }
+
+    func testTopLevelArrayAndBrokenData() throws {
+        XCTAssertEqual(try JSON(data: Data("[1,2]".utf8)).array.count, 2)
+        XCTAssertThrowsError(try JSON(data: Data("<html>".utf8)))
+    }
+}
+
+final class DayTests: XCTestCase {
+    let zone = TimeZone(identifier: "Europe/Vilnius")!
+
+    func testShift() {
+        XCTAssertEqual(Day.shifted("2026-03-01", by: -1, in: zone), "2026-02-28")
+        XCTAssertEqual(Day.shifted("2026-12-31", by: 1, in: zone), "2027-01-01")
+        // The night the clock changes.
+        XCTAssertEqual(Day.shifted("2026-03-28", by: 1, in: zone), "2026-03-29")
+        XCTAssertEqual(Day.shifted("2026-03-29", by: 1, in: zone), "2026-03-30")
+    }
+
+    func testParse() {
+        XCTAssertNil(Day.date("2026-02-31", in: zone))
+        XCTAssertNil(Day.date("yesterday", in: zone))
+        XCTAssertEqual(Day.date("2026-05-17T10:00:00Z", in: zone).map { Day.string($0, in: zone) }, "2026-05-17")
+    }
+
+    func testTodayFollowsTheZone() {
+        let late = Date(timeIntervalSince1970: 1_767_222_000) // 2025-12-31 23:00 UTC
+        XCTAssertEqual(Day.today(in: zone, now: late), "2026-01-01")
+        XCTAssertEqual(Day.today(in: TimeZone(identifier: "UTC")!, now: late), "2025-12-31")
+    }
+}
+
+final class TextTests: XCTestCase {
+    func testNumbers() {
+        XCTAssertEqual(Fmt.hours(7.42), "7 h 25 min")
+        XCTAssertEqual(Fmt.minutes(45), "45 min")
+        XCTAssertEqual(Fmt.minutes(120), "2 h")
+        XCTAssertEqual(Fmt.minutes(125), "2 h 05 min")
+        XCTAssertEqual(Fmt.whole(12345.6), "12\u{00A0}346")
+        XCTAssertEqual(Fmt.whole(999), "999")
+        XCTAssertEqual(Fmt.whole(1_000_000), "1\u{00A0}000\u{00A0}000")
+        XCTAssertEqual(Fmt.number(45.26, digits: 1), "45,3")
+        XCTAssertEqual(Fmt.number(45.26, digits: 0), "45")
+        XCTAssertEqual(Fmt.distance(meters: 5230), "5,2 km")
+        XCTAssertEqual(Fmt.distance(meters: 800), "800 m")
+    }
+
+    func testBands() {
+        XCTAssertEqual(RecoveryBand(score: 80), .great)
+        XCTAssertEqual(RecoveryBand(score: 79), .good)
+        XCTAssertEqual(RecoveryBand(score: 40), .medium)
+        XCTAssertEqual(RecoveryBand(score: 39).name, "Žemas")
+    }
+}
+
+final class SignInTests: XCTestCase {
+    func testAddress() {
+        XCTAssertEqual(ServerAddress.url(from: " Dash.Example.org ")?.absoluteString, "https://dash.example.org")
+        XCTAssertEqual(ServerAddress.url(from: "https://dash.example.org:8443/login?next=/")?.absoluteString, "https://dash.example.org:8443")
+        XCTAssertNil(ServerAddress.url(from: "http://dash.example.org"))
+        XCTAssertNil(ServerAddress.url(from: ""))
+        XCTAssertNil(ServerAddress.url(from: "dash"))
+    }
+
+    func testCookie() {
+        let token = String(repeating: "ab12", count: 16)
+        XCTAssertEqual(AuthCookie.token(fromSetCookie: "dash_auth=\(token); Path=/; HttpOnly; SameSite=lax"), token)
+        XCTAssertEqual(AuthCookie.token(fromSetCookie: "other=1; Path=/, dash_auth=\(token); Path=/"), token)
+        XCTAssertNil(AuthCookie.token(fromSetCookie: "dash_auth=; Max-Age=0"))
+        XCTAssertNil(AuthCookie.token(fromSetCookie: "session=abc"))
+    }
+
+    func testForm() {
+        XCTAssertEqual(String(decoding: FormBody.encode([("password", "a b&c=ž"), ("next", "/")]), as: UTF8.self), "password=a%20b%26c%3D%C5%BE&next=%2F")
+    }
+}

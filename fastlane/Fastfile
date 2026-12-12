@@ -1,0 +1,63 @@
+# What .github/workflows/testflight.yml runs: `fastlane beta` in the root of the repository. It builds the app, signs it with the
+# distribution certificate of the team and sends the build to TestFlight. Testers only: nothing here goes to the App Store.
+# Needs, from the GitHub environment "testflight": APPLE_TEAM_ID; ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (an App Store Connect API key);
+# DIST_P12_PATH, DIST_P12_PASSWORD, DIST_CERT_ID (the distribution certificate with its private key, and its id);
+# DIST_IDENTITY is "iPhone Distribution" (default) or "Apple Distribution", as the certificate is named.
+min_fastlane_version("2.228.0")
+opt_out_usage
+skip_docs
+default_platform(:ios)
+
+APP = "app.manodiena"
+PROJECT = "Dash.xcodeproj"
+IPA = "build/testflight/Dash.ipa"
+
+platform :ios do
+  lane :beta do
+    setup_ci # a keychain of its own that lives as long as the runner
+    team = ENV.fetch("APPLE_TEAM_ID")
+    key = app_store_connect_api_key(key_id: ENV.fetch("ASC_KEY_ID"), issuer_id: ENV.fetch("ASC_ISSUER_ID"), key_content: ENV.fetch("ASC_KEY_P8"))
+    import_certificate(
+      certificate_path: ENV.fetch("DIST_P12_PATH"),
+      certificate_password: ENV.fetch("DIST_P12_PASSWORD"),
+      keychain_name: ENV["MATCH_KEYCHAIN_NAME"],
+      keychain_password: ENV["MATCH_KEYCHAIN_PASSWORD"],
+    )
+    # The App Store profile: downloaded, made the first time. The App ID itself must be registered already.
+    get_provisioning_profile(api_key: key, app_identifier: APP, cert_id: ENV.fetch("DIST_CERT_ID"))
+    profile = lane_context[SharedValues::SIGH_NAME]
+
+    sh("xcodegen", "generate", "--spec", "../project.yml") # sh runs in the folder fastlane, the other actions in the root
+    update_code_signing_settings(
+      path: PROJECT, targets: ["Dash"], team_id: team, bundle_identifier: APP,
+      use_automatic_signing: false, code_sign_identity: ENV.fetch("DIST_IDENTITY", "iPhone Distribution"), profile_name: profile,
+    )
+    # Every upload needs a build number of its own: the time in UTC.
+    build = Time.now.utc.strftime("%Y%m%d%H%M")
+    build_app(
+      project: PROJECT, scheme: "Dash", configuration: "Release",
+      output_directory: "build/testflight", output_name: "Dash.ipa",
+      xcargs: "CURRENT_PROJECT_VERSION=#{build}",
+      export_method: "app-store",
+      export_options: { signingStyle: "manual", provisioningProfiles: { APP => profile }, manageAppVersionAndBuildNumber: false },
+    )
+    sh("bash", "-c", <<~CHECK)
+      set -euo pipefail
+      cd ..
+      rm -rf build/signed && mkdir -p build/signed && unzip -q #{IPA} -d build/signed
+      app=build/signed/Payload/Dash.app
+      codesign --verify --strict "$app"
+      test -f "$app/embedded.mobileprovision"
+      test -f "$app/Assets.car"
+      test -f "$app/PrivacyInfo.xcprivacy"
+      info=$(codesign -dvv "$app" 2>&1)
+      [[ $info == *"Authority=Apple Distribution"* || $info == *"Authority=iPhone Distribution"* ]] || { echo "not signed with a distribution certificate"; exit 1; }
+      [[ $info == *"Identifier=#{APP}"* ]] || { echo "another bundle id"; exit 1; }
+    CHECK
+    # Does not wait until Apple has processed the build: internal testers get it by themselves.
+    upload_to_testflight(
+      api_key: key, app_identifier: APP, ipa: IPA,
+      skip_waiting_for_build_processing: true, distribute_external: false,
+    )
+  end
+end

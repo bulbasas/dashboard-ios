@@ -1,0 +1,66 @@
+# Every push and every pull request. No secrets here: pull requests from forks run the same checks.
+# testflight.yml calls it before a build goes out.
+name: ios
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Nothing personal in a public repository.
+  public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/public-check.sh
+
+  # All the logic, without a Mac.
+  logic:
+    runs-on: ubuntu-24.04
+    container: swift:6.2-noble
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test
+        working-directory: DashKit
+
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: bash scripts/ci-xcodegen.sh
+      - run: xcodegen generate
+      - name: Release build for the simulator, without signing
+        run: |
+          xcodebuild -project Dash.xcodeproj -scheme Dash -configuration Release -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build | tee build.log | xcbeautify --renderer github-actions
+          test -f build/dd/Build/Products/Release-iphonesimulator/Dash.app/PrivacyInfo.xcprivacy
+      - name: Keep the log
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7

@@ -1,0 +1,42 @@
+import DashKit
+import Foundation
+import Observation
+
+/// Who is signed in and to which server. The address is typed in by the owner; the app knows no server of its own.
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var api: API?
+
+    private static let serverKey = "server"
+    private static let tokenKey = "token"
+
+    init() {
+        if let text = UserDefaults.standard.string(forKey: Self.serverKey), let url = URL(string: text),
+           let token = Keychain.get(Self.tokenKey) {
+            api = API(base: url, token: token)
+        }
+    }
+
+    /// The address typed in last time, to fill the sign-in form.
+    var lastServer: String {
+        UserDefaults.standard.string(forKey: Self.serverKey).flatMap { URL(string: $0)?.host() } ?? ""
+    }
+
+    func signIn(server: String, password: String) async throws {
+        guard let url = ServerAddress.url(from: server) else { throw APIError.badAddress }
+        let token = try await API.signIn(base: url, password: password)
+        Keychain.set(token, for: Self.tokenKey)
+        UserDefaults.standard.set(url.absoluteString, forKey: Self.serverKey)
+        api = API(base: url, token: token)
+    }
+
+    /// Forgets the token and everything saved from the server. The address stays for the next sign-in.
+    func signOut() {
+        Keychain.delete(Self.tokenKey)
+        DiskCache.answers.clear()
+        DiskCache.images.clear()
+        ImageStore.forgetAll()
+        api = nil
+    }
+}

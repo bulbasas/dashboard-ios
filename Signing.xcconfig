@@ -1,0 +1,4 @@
+// Who signs the app. The simulator needs nobody. For an iPhone write the ID of your team into Signing.local.xcconfig
+// next to this file, which git does not take:
+//   DEVELOPMENT_TEAM = ABCDE12345
+#include? "Signing.local.xcconfig"

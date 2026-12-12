@@ -1,0 +1,170 @@
+import Charts
+import DashKit
+import SwiftUI
+
+struct HealthScreen: View {
+    @Environment(AppModel.self) private var model
+    @State private var sleep = Resource()
+    @State private var metrics = Resource()
+    @State private var workouts = Resource()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    Freshness(resource: metrics)
+                    if !sleep.json.isNull { sleepCard }
+                    ForEach(Array(metrics.json["metrics"].array.enumerated()), id: \.offset) { _, metric in
+                        MetricCard(metric: metric)
+                    }
+                    if !workouts.json.isNull { workoutsCard }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+            }
+            .page()
+            .navigationTitle("Sveikata")
+            .refreshable { await load() }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        async let a: Void = sleep.load("/api/d/sleep", model: model)
+        async let b: Void = metrics.load("/api/d/health", model: model)
+        async let c: Void = workouts.load("/api/workouts", model: model)
+        _ = await (a, b, c)
+    }
+
+    @ViewBuilder private var sleepCard: some View {
+        let json = sleep.json
+        Card(title: "Miegas", symbol: "moon.fill", tint: .indigo) {
+            HStack(spacing: 18) {
+                ScoreRing(score: json["score"].int, size: 84)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(json["last"]["totalText"].string ?? json["last"]["total"].double.map(Fmt.hours) ?? "–")
+                        .font(.title2.weight(.semibold))
+                    if let bed = json["last"]["bed"].string, let wake = json["last"]["wake"].string {
+                        Text("\(bed)–\(wake)").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    if let quality = json["quality"].string { Text(quality).font(.subheadline) }
+                }
+            }
+            if let summary = json["summary"].string {
+                Text(summary).font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(Array(json["phases"].array.enumerated()), id: \.offset) { _, phase in
+                HStack {
+                    Text(phase["label"].string ?? "")
+                    Spacer()
+                    Text(phase["text"].string ?? phase["hours"].double.map(Fmt.hours) ?? "").monospacedDigit()
+                    Text(phase["pct"].int.map { "\($0) %" } ?? "").foregroundStyle(.secondary).monospacedDigit().frame(width: 48, alignment: .trailing)
+                }
+                .font(.subheadline)
+            }
+            let nights = points(json["nights"], value: "total")
+            if nights.count > 2 {
+                Chart {
+                    ForEach(nights) { night in
+                        BarMark(x: .value("Naktis", night.date, unit: .day), y: .value("Valandos", night.value))
+                            .foregroundStyle(Color.indigo.opacity(0.75))
+                    }
+                    if let goal = json["goalH"].double {
+                        RuleMark(y: .value("Tikslas", goal)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    }
+                }
+                .frame(height: 110)
+                .accessibilityLabel("Miegas per 14 naktų")
+            }
+        }
+    }
+
+    @ViewBuilder private var workoutsCard: some View {
+        let json = workouts.json
+        Card(title: "Treniruotės", symbol: "figure.run", tint: .orange) {
+            HStack(spacing: 18) {
+                fact(json["week"]["cardioMin"].int.map { "\($0)" }, "kardio min. šią sav." + (json["week"]["cardioGoal"].int.map { " iš \($0)" } ?? ""))
+                fact(json["week"]["strengthDays"].int.map { "\($0)" }, "jėgos dienos" + (json["week"]["strengthGoal"].int.map { " iš \($0)" } ?? ""))
+                fact(json["thisMonthN"].int.map { "\($0)" }, "šį mėnesį")
+            }
+            ForEach(Array(json["workouts"].array.prefix(8).enumerated()), id: \.offset) { _, workout in
+                Divider()
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(workout["name"].string ?? workout["typeLt"].string ?? workout["type"].string ?? "Treniruotė")
+                        Text([workout["d"].string, workout["time"].string].compactMap { $0 }.joined(separator: " "))
+                            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Spacer()
+                    Text(details(workout)).font(.footnote).foregroundStyle(.secondary).monospacedDigit().multilineTextAlignment(.trailing)
+                }
+            }
+        }
+    }
+
+    private func details(_ workout: JSON) -> String {
+        var parts: [String] = []
+        if let minutes = workout["minutes"].int { parts.append(Fmt.minutes(minutes)) }
+        if let km = workout["km"].double, km > 0 { parts.append(Fmt.number(km, digits: 1) + " km") }
+        if let hr = workout["hr"].int { parts.append("♥ \(hr)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func fact(_ value: String?, _ name: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value ?? "–").font(.title3.weight(.semibold)).monospacedDigit()
+            Text(name).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One marker with its half year: the last value, the usual one and the line.
+private struct MetricCard: View {
+    let metric: JSON
+
+    var body: some View {
+        let digits = metric["digits"].int ?? 0
+        let out = metric["out"].bool
+        Card(title: metric["label"].string ?? metric["id"].string ?? "", symbol: symbol, tint: out ? .orange : Theme.accent) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(metric["latest"]["v"].double.map { Fmt.number($0, digits: digits) } ?? "–")
+                    .font(.title2.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(out ? Color.orange : Color.primary)
+                Text(metric["unit"].string ?? "").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                if let usual = metric["baseline"].double {
+                    Text("įprastai \(Fmt.number(usual, digits: digits))").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            let series = Array(points(metric["series"]).suffix(90))
+            if series.count > 2 {
+                Chart {
+                    ForEach(series) { point in
+                        LineMark(x: .value("Diena", point.date), y: .value("Reikšmė", point.value))
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(Theme.accent)
+                    }
+                    if let usual = metric["baseline"].double {
+                        RuleMark(y: .value("Įprastai", usual)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    }
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .frame(height: 90)
+                .accessibilityLabel("90 dienų kreivė")
+            }
+        }
+    }
+
+    private var symbol: String {
+        switch metric["id"].string {
+        case "hrv": return "waveform.path.ecg"
+        case "rhr": return "heart.fill"
+        case "resp": return "lungs.fill"
+        case "spo2": return "drop.fill"
+        case "temp": return "thermometer.medium"
+        default: return "chart.xyaxis.line"
+        }
+    }
+}

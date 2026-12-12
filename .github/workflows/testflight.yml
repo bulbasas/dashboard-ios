@@ -1,0 +1,60 @@
+# Puts the app into TestFlight for the internal testers: Actions > testflight > Run workflow, or `gh workflow run testflight`.
+# Started only by hand and only from main. The secrets lie in the environment "testflight" and not in the repository; a fork has neither.
+# The job that has them takes no cache and leaves no artifacts.
+name: testflight
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ios.yml
+
+  upload:
+    needs: checks
+    if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.fork }}
+    runs-on: macos-26
+    environment: testflight
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci-xcodegen.sh
+      - name: Build, sign, upload
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          DIST_CERT_ID: ${{ secrets.DIST_CERT_ID }}
+          DIST_P12: ${{ secrets.DIST_P12 }}
+          DIST_P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          DIST_P12_PATH: ${{ runner.temp }}/asc/dist.p12
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          LC_ALL: en_US.UTF-8
+        run: |
+          for v in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 DIST_CERT_ID DIST_P12 DIST_P12_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::the environment testflight has no secret $v"; exit 1; }
+          done
+          umask 077
+          mkdir -p "$RUNNER_TEMP/asc"
+          base64 -d <<< "$DIST_P12" > "$DIST_P12_PATH"
+          fastlane beta
+      - name: Wipe the key
+        if: ${{ always() }}
+        run: rm -rf "$RUNNER_TEMP/asc" build/signed

@@ -1,0 +1,122 @@
+import DashKit
+import Foundation
+
+enum APIError: LocalizedError {
+    case badAddress, wrongPassword, tooManyAttempts, unauthorized, offline, badAnswer
+    case server(Int, String?)
+
+    var errorDescription: String? {
+        switch self {
+        case .badAddress: return "Neteisingas serverio adresas. Reikia https adreso, pvz. dash.example.org"
+        case .wrongPassword: return "Neteisingas slaptažodis"
+        case .tooManyAttempts: return "Per daug bandymų. Pabandykite po 15 minučių"
+        case .unauthorized: return "Prisijungimas nebegalioja"
+        case .offline: return "Nėra ryšio su serveriu"
+        case .badAnswer: return "Serveris atsakė nesuprantamai"
+        case .server(let code, let message): return message ?? "Serverio klaida \(code)"
+        }
+    }
+}
+
+/// The server: every request carries the sign-in cookie, nothing else is kept between requests.
+final class API: Sendable {
+    let base: URL
+    private let token: String
+    private let session: URLSession
+
+    init(base: URL, token: String) {
+        self.base = base
+        self.token = token
+        session = URLSession(configuration: Self.configuration())
+    }
+
+    private static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.timeoutIntervalForRequest = 30
+        return c
+    }
+
+    /// Exchanges the password for the cookie value. The server answers a form with a redirect; the cookie is on that answer.
+    static func signIn(base: URL, password: String) async throws -> String {
+        let session = URLSession(configuration: configuration())
+        defer { session.finishTasksAndInvalidate() }
+        guard let url = URL(string: base.absoluteString + "/api/auth/login") else { throw APIError.badAddress }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = FormBody.encode([("password", password), ("next", "/")])
+        let response: URLResponse
+        do {
+            (_, response) = try await session.data(for: request, delegate: StayHere())
+        } catch {
+            throw APIError.offline
+        }
+        guard let http = response as? HTTPURLResponse else { throw APIError.badAnswer }
+        if http.statusCode == 429 { throw APIError.tooManyAttempts }
+        guard (300..<400).contains(http.statusCode) else { throw APIError.server(http.statusCode, nil) }
+        guard let header = http.value(forHTTPHeaderField: "Set-Cookie"), let token = AuthCookie.token(fromSetCookie: header) else {
+            throw APIError.wrongPassword
+        }
+        return token
+    }
+
+    func get(_ path: String, _ query: [String: String] = [:]) async throws -> Data {
+        try await send(request(path, query))
+    }
+
+    @discardableResult
+    func send(_ method: String, _ path: String, body: [String: Any]) async throws -> JSON {
+        var r = request(path, [:])
+        r.httpMethod = method
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try JSON(data: try await send(r))
+    }
+
+    private func request(_ path: String, _ query: [String: String]) -> URLRequest {
+        var parts = URLComponents(string: base.absoluteString) ?? URLComponents()
+        parts.path = path
+        if !query.isEmpty {
+            parts.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        var r = URLRequest(url: parts.url ?? base)
+        r.httpShouldHandleCookies = false
+        r.setValue("\(AuthCookie.name)=\(token)", forHTTPHeaderField: "Cookie")
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        return r
+    }
+
+    private func send(_ request: URLRequest) async throws -> Data {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw APIError.offline
+        }
+        guard let http = response as? HTTPURLResponse else { throw APIError.badAnswer }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let answer = try? JSON(data: data)
+            throw APIError.server(http.statusCode, answer?["error"]["message"].string ?? answer?["error"].string)
+        }
+        return data
+    }
+}
+
+/// Keeps the answer with the redirect instead of following it.
+private final class StayHere: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        nil
+    }
+}

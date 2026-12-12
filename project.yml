@@ -1,0 +1,62 @@
+# XcodeGen spec. On a Mac: `brew install xcodegen && xcodegen generate && open Dash.xcodeproj`. Needs Xcode 26.
+# The project, the Info.plist and the entitlements are generated; none of them is stored in git.
+name: Dash
+options:
+  bundleIdPrefix: app.manodiena
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: lt
+# The team comes from here, so it is not in the project.
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+packages:
+  DashKit:
+    path: DashKit
+targets:
+  Dash:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Resources/PrivacyInfo.xcprivacy]
+      - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.manodiena
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Mano diena
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: lt
+        CFBundleLocalizations: [lt]
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # The app talks only https to the server of its owner: no encryption of its own.
+        ITSAppUsesNonExemptEncryption: false
+    dependencies:
+      - package: DashKit
+schemes:
+  Dash:
+    build:
+      targets:
+        Dash: all
