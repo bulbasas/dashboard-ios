@@ -22,7 +22,7 @@ jobs:
   upload:
     needs: checks
     if: ${{ github.ref == 'refs/heads/main' && !github.event.repository.fork }}
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: testflight
     timeout-minutes: 60
     permissions:

@@ -1,4 +1,4 @@
-# XcodeGen spec. On a Mac: `brew install xcodegen && xcodegen generate && open Dash.xcodeproj`. Needs Xcode 26.
+# XcodeGen spec. On a Mac: `brew install xcodegen && xcodegen generate && open Dash.xcodeproj`. Needs Xcode 26 or later; CI builds with Xcode 27.
 # The project, the Info.plist and the entitlements are generated; none of them is stored in git.
 name: Dash
 options:
