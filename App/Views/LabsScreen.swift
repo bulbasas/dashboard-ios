@@ -129,6 +129,7 @@ struct LabsScreen: View {
                 }
             }
         }
+        .page()
         .navigationTitle("Tyrimai")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Rodiklis")
@@ -193,7 +194,7 @@ private struct LabsHeader: View {
             Spacer(minLength: 0)
         }
         .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassCard(22)
         .accessibilityElement(children: .combine)
     }
 }
@@ -338,6 +339,7 @@ private struct LabDetail: View {
                 }
             }
         }
+        .page()
         .navigationTitle(series.name)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -390,6 +392,7 @@ private struct LabDay: View {
             if !bad.isEmpty { section("Už normos ribų", bad) }
             section(bad.isEmpty ? "Rezultatai" : "Normoje", fine)
         }
+        .page()
         .navigationTitle(day)
         .navigationBarTitleDisplayMode(.inline)
     }

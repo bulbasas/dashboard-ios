@@ -116,6 +116,7 @@ struct TriageScreen: View {
                 }
             }
             .padding(20)
+            .page()
             .navigationTitle("Gautieji")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -137,7 +138,7 @@ struct TriageScreen: View {
         }
         .padding(22)
         .frame(maxWidth: .infinity, maxHeight: 320, alignment: .topLeading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .glassCard(28)
         .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
     }
 

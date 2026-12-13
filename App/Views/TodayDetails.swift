@@ -17,7 +17,7 @@ private struct DetailPage<Content: View>: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
-        .background(Dark.page.ignoresSafeArea())
+        .page()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -27,7 +27,7 @@ private struct DetailPage<Content: View>: View {
 private struct Line: View {
     let name: String
     let value: String
-    var tint: Color = .white
+    var tint: Color = .primary
 
     var body: some View {
         HStack {

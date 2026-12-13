@@ -131,6 +131,7 @@ struct TimelineScreen: View {
                 ContentUnavailableView(trash ? "Šiukšlinė tuščia" : "Nieko nerasta", systemImage: trash ? "trash" : "magnifyingglass")
             }
         }
+        .page()
         .navigationTitle(trash ? "Šiukšlinė" : total.map { "Įrašai: \($0)" } ?? "Įrašai")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Ieškoti įrašuose")
@@ -237,6 +238,7 @@ struct GalleryScreen: View {
         .overlay {
             if media.isEmpty && next == nil { ContentUnavailableView("Nuotraukų dar nėra", systemImage: "photo.on.rectangle.angled") }
         }
+        .page()
         .navigationTitle("Galerija")
         .navigationBarTitleDisplayMode(.inline)
         .task { if media.isEmpty { await more() } }

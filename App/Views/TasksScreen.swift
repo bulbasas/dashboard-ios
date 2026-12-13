@@ -72,6 +72,7 @@ struct TasksScreen: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .page()
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Picker("Rodinys", selection: $mode) {
@@ -207,7 +208,7 @@ private struct DayHeader: View {
             Spacer(minLength: 0)
         }
         .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassCard(22)
         .accessibilityElement(children: .combine)
     }
 }
@@ -340,6 +341,7 @@ struct TaskListView: View {
                 ContentUnavailableView("Čia tuščia", systemImage: symbol)
             }
         }
+        .page()
         .navigationTitle(title)
         .toolbar {
             if triage && !items.isEmpty {
@@ -406,6 +408,7 @@ struct ProjectView: View {
                 }
             }
         }
+        .page()
         .navigationTitle(title)
         .refreshable { await load() }
         .task(id: center.version) { await load() }

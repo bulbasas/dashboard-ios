@@ -15,7 +15,8 @@ struct TodayScreen: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                GlassEffectContainer(spacing: 12) {
+                  VStack(spacing: 12) {
                     Freshness(resource: home)
                     if !home.json.isNull {
                         alerts
@@ -26,11 +27,12 @@ struct TodayScreen: View {
                         LazyVGrid(columns: columns, spacing: 12) { small }
                         tasks
                     }
+                  }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .background(Dark.page.ignoresSafeArea())
+            .page()
             .navigationTitle("Šiandien")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -48,7 +50,6 @@ struct TodayScreen: View {
             }
             .sheet(isPresented: $settings) { SettingsScreen() }
         }
-        .environment(\.colorScheme, .dark)
     }
 
     /// First what the server has, at once; then the fresh readings of Apple Health go up and the page loads again.
@@ -188,7 +189,7 @@ struct TodayScreen: View {
                                 let shift = min(max((marker["z"].double ?? 0) / 2.4, -1), 1)
                                 Image(systemName: out ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                                     .font(.title2)
-                                    .foregroundStyle(.black, out ? Color.orange : Dark.green)
+                                    .foregroundStyle(.white, out ? Color.orange : Dark.green)
                                     .position(x: box.size.width * (CGFloat(index) + 0.5) / CGFloat(markers.count),
                                               y: box.size.height / 2 - CGFloat(shift) * box.size.height * 0.42)
                             }
@@ -263,7 +264,7 @@ struct TodayScreen: View {
         }
         if let weight = json["weight"]["latest"]["v"].double {
             DarkTile(title: "Svoris") {
-                BigNumber(Fmt.number(weight, digits: 1), unit: "kg", tint: .white, size: 30)
+                BigNumber(Fmt.number(weight, digits: 1), unit: "kg", tint: .primary, size: 30)
                 let trend = points(json["weight"]["trend"])
                 if trend.count > 2 {
                     Chart(trend) { LineMark(x: .value("Diena", $0.date), y: .value("kg", $0.value)).foregroundStyle(Dark.violet) }
@@ -281,10 +282,10 @@ struct TodayScreen: View {
         if !home.json["tasks"].isNull {
             DarkTile(title: "Užduotys") {
                 HStack(spacing: 0) {
-                    count(counts["today"].int, "šiandien", .white)
+                    count(counts["today"].int, "šiandien", .primary)
                     count(counts["doneToday"].int, "atlikta", Dark.green)
-                    count(counts["overdue"].int, "vėluoja", (counts["overdue"].int ?? 0) > 0 ? .red : .white)
-                    count(counts["inbox"].int, "gautieji", .white)
+                    count(counts["overdue"].int, "vėluoja", (counts["overdue"].int ?? 0) > 0 ? .red : .primary)
+                    count(counts["inbox"].int, "gautieji", .primary)
                 }
                 ForEach(Array(home.json["tasks"]["focus"].array.prefix(3).enumerated()), id: \.offset) { _, task in
                     Label(task["title"].string ?? "", systemImage: "star.fill").font(.subheadline).lineLimit(1)
@@ -303,18 +304,24 @@ struct TodayScreen: View {
     }
 }
 
-/// The colours of the dark pages.
+/// The colours of the numbers and the charts.
 enum Dark {
-    static let page = LinearGradient(colors: [Color(red: 0.22, green: 0.17, blue: 0.08), Color(red: 0.07, green: 0.07, blue: 0.08), .black],
-                                     startPoint: .top, endPoint: .center)
-    static let tile = Color.white.opacity(0.07)
-    static let green = Color(red: 0.42, green: 0.90, blue: 0.45)
-    static let violet = Color(red: 0.55, green: 0.56, blue: 0.98)
-    static let yellow = Color(red: 0.98, green: 0.76, blue: 0.25)
+    /// A colour with one value for the dark look and a deeper one for the light look, so numbers stay readable on both.
+    private static func pair(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
+        Color(UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
+    }
+
+    static let green = pair(light: (0.13, 0.62, 0.27), dark: (0.42, 0.90, 0.45))
+    static let violet = pair(light: (0.36, 0.36, 0.86), dark: (0.55, 0.56, 0.98))
+    static let yellow = pair(light: (0.85, 0.56, 0.05), dark: (0.98, 0.76, 0.25))
+    static let red = pair(light: (0.86, 0.22, 0.20), dark: (0.98, 0.36, 0.33))
 
     static func band(_ score: Int?) -> Color {
         guard let score else { return .secondary }
-        return score >= 67 ? green : score >= 34 ? yellow : Color(red: 0.98, green: 0.36, blue: 0.33)
+        return score >= 67 ? green : score >= 34 ? yellow : red
     }
 
     static func stress(_ level: Double) -> Color {
@@ -322,7 +329,7 @@ enum Dark {
     }
 }
 
-/// A dark block with a small title in capitals; `link` adds the arrow of a tile that opens.
+/// A glass block with a small title in capitals; `link` adds the arrow of a tile that opens.
 struct DarkTile<Content: View>: View {
     let title: String
     var link = false
@@ -339,10 +346,9 @@ struct DarkTile<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Dark.tile, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
-        .foregroundStyle(.white)
-        .contentShape(Rectangle())
+        .foregroundStyle(.primary)
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .glassCard(24, interactive: link)
     }
 }
 
@@ -379,7 +385,7 @@ struct Meter: View {
     var body: some View {
         GeometryReader { box in
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.12))
+                Capsule().fill(.primary.opacity(0.12))
                 Capsule().fill(tint).frame(width: box.size.width * CGFloat(min(max(share, 0), 1)))
                 ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
                     Rectangle().fill(tint).frame(width: 2, height: 14).offset(x: box.size.width * CGFloat(min(max(mark, 0), 1)))
@@ -400,14 +406,14 @@ struct BatteryShape: View {
         GeometryReader { box in
             HStack(spacing: 3) {
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.5), lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.secondary, lineWidth: 2)
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(tint)
                         .frame(width: max((box.size.width - 15) * CGFloat(min(max(share, 0.04), 1)), 6))
                         .padding(4)
                         .animation(.spring(duration: 0.8), value: share)
                 }
-                RoundedRectangle(cornerRadius: 2).fill(.white.opacity(0.5)).frame(width: 4, height: box.size.height * 0.36)
+                RoundedRectangle(cornerRadius: 2).fill(.secondary).frame(width: 4, height: box.size.height * 0.36)
             }
         }
         .accessibilityHidden(true)
@@ -433,10 +439,17 @@ struct SettingsScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var asking = false
+    @AppStorage(Look.key) private var look = Look.system
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Išvaizda") {
+                    Picker("Tema", selection: $look) {
+                        ForEach(Look.allCases) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
                 Section("Serveris") {
                     LabeledContent("Adresas", value: model.api?.base.host() ?? "–")
                 }

@@ -3,12 +3,14 @@ import SwiftUI
 @main
 struct DashApp: App {
     @State private var model = AppModel()
+    @AppStorage(Look.key) private var look = Look.system
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(model)
                 .tint(Theme.accent)
+                .preferredColorScheme(look.scheme)
         }
     }
 }

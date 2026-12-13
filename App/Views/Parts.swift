@@ -57,7 +57,7 @@ enum Theme {
     }
 }
 
-/// A block of a screen. Content sits on a plain surface; the glass is left to the bars and the buttons.
+/// A block of a screen, on glass.
 struct Card<Content: View>: View {
     private let title: String?
     private let symbol: String?
@@ -84,7 +84,7 @@ struct Card<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassCard(22)
     }
 }
 
@@ -180,6 +180,46 @@ struct ScoreRing: View {
 extension View {
     /// The look of every scrolling screen.
     func page() -> some View {
-        self.background(Theme.page)
+        self.scrollContentBackground(.hidden).background(Backdrop().ignoresSafeArea())
+    }
+
+    /// The surface of every block: Liquid Glass over the backdrop, the same in the light and the dark look.
+    func glassCard(_ radius: CGFloat = 24, interactive: Bool = false) -> some View {
+        self.glassEffect(interactive ? .regular.interactive() : .regular, in: .rect(cornerRadius: radius, style: .continuous))
+    }
+}
+
+/// The colour behind every screen: a warm glow at the top that fades into the page, so the glass has something to bend.
+struct Backdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            Theme.page
+            LinearGradient(colors: [Theme.amber.opacity(scheme == .dark ? 0.30 : 0.38), Theme.accent.opacity(scheme == .dark ? 0.10 : 0.16), .clear],
+                           startPoint: .top, endPoint: .center)
+            RadialGradient(colors: [Dark.violet.opacity(scheme == .dark ? 0.16 : 0.14), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 520)
+        }
+    }
+}
+
+/// Which look the owner chose: the one of the iPhone, light or dark.
+enum Look: String, CaseIterable, Identifiable {
+    case system, light, dark
+    static let key = "look"
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .system: "Kaip iPhone"
+        case .light: "Šviesi"
+        case .dark: "Tamsi"
+        }
+    }
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
     }
 }
