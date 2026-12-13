@@ -16,6 +16,7 @@ struct HealthScreen: View {
                     Freshness(resource: metrics)
                     if !labs.json.isNull { labsCard }
                     if !sleep.json.isNull { sleepCard }
+                    if !metrics.json["metrics"].array.isEmpty { ScalePicker() }
                     ForEach(Array(metrics.json["metrics"].array.enumerated()), id: \.offset) { _, metric in
                         MetricCard(metric: metric)
                     }
@@ -147,9 +148,67 @@ struct HealthScreen: View {
     }
 }
 
-/// One marker with its half year: the last value, the usual one and the line.
+/// How the days of a chart fold: each day, the average of a week, the average of a month.
+enum ChartScale: String, CaseIterable, Identifiable {
+    case day, week, month
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .day: return "Diena"
+        case .week: return "Savaitė"
+        case .month: return "Mėnuo"
+        }
+    }
+
+    /// The stretch of time that fits the chart at once; the rest is reached by dragging.
+    var window: TimeInterval {
+        switch self {
+        case .day: return 14 * 86_400
+        case .week: return 12 * 7 * 86_400
+        case .month: return 186 * 86_400
+        }
+    }
+
+    var closer: ChartScale { self == .month ? .week : .day }
+    var wider: ChartScale { self == .day ? .week : .month }
+
+    func fold(_ days: [DayPoint]) -> [DayPoint] {
+        guard self != .day else { return days }
+        let calendar = Calendar(identifier: .iso8601)
+        var sums: [Date: (Double, Int)] = [:]
+        for point in days {
+            let start = calendar.dateInterval(of: self == .week ? .weekOfYear : .month, for: point.date)?.start ?? point.date
+            let old = sums[start] ?? (0, 0)
+            sums[start] = (old.0 + point.value, old.1 + 1)
+        }
+        return sums.keys.sorted().enumerated().map { index, start in
+            DayPoint(id: index, date: start, value: sums[start]!.0 / Double(sums[start]!.1))
+        }
+    }
+}
+
+/// The choice of the scale, one for every chart of health.
+struct ScalePicker: View {
+    @AppStorage("health.scale") private var scale = ChartScale.day
+
+    var body: some View {
+        Picker("Mastelis", selection: $scale) {
+            ForEach(ChartScale.allCases) { Text($0.name).tag($0) }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+/// One marker with its half year: the last value, the usual one and a line to drag along and to pinch.
 struct MetricCard: View {
     let metric: JSON
+    @AppStorage("health.scale") private var scale = ChartScale.day
+    /// The left edge of what the chart shows.
+    @State private var position = Date.distantPast
+
+    private static let lt = Locale(identifier: "lt_LT")
 
     var body: some View {
         let digits = metric["digits"].int ?? 0
@@ -165,21 +224,54 @@ struct MetricCard: View {
                     Text("įprastai \(Fmt.number(usual, digits: digits))").font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
-            let series = Array(points(metric["series"]).suffix(90))
-            if series.count > 2 {
+            let series = scale.fold(points(metric["series"]))
+            if series.count > 2, let newest = series.last {
+                let shown = series.filter { $0.date >= position && $0.date <= position.addingTimeInterval(scale.window) }
+                if let from = shown.first, let to = shown.last {
+                    HStack {
+                        Text("vid. \(Fmt.number(shown.map(\.value).reduce(0, +) / Double(shown.count), digits: digits))").monospacedDigit()
+                        Spacer()
+                        Text(from.date.formatted(.dateTime.day().month(.abbreviated).locale(Self.lt)) + " – " + to.date.formatted(.dateTime.day().month(.abbreviated).locale(Self.lt)))
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
                 Chart {
                     ForEach(series) { point in
                         LineMark(x: .value("Diena", point.date), y: .value("Reikšmė", point.value))
                             .interpolationMethod(.monotone)
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                             .foregroundStyle(Theme.accent)
+                        if scale != .day {
+                            PointMark(x: .value("Diena", point.date), y: .value("Reikšmė", point.value))
+                                .symbolSize(36)
+                                .foregroundStyle(Theme.accent)
+                        }
                     }
                     if let usual = metric["baseline"].double {
                         RuleMark(y: .value("Įprastai", usual)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     }
                 }
                 .chartYScale(domain: .automatic(includesZero: false))
-                .frame(height: 90)
-                .accessibilityLabel("90 dienų kreivė")
+                .chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: scale.window)
+                .chartScrollPosition(x: $position)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: scale == .day ? .dateTime.day().month(.abbreviated).locale(Self.lt) : .dateTime.month(.abbreviated).locale(Self.lt))
+                    }
+                }
+                .frame(height: 130)
+                .id(scale)
+                .simultaneousGesture(MagnifyGesture().onEnded { value in
+                    if value.magnification > 1.2 { withAnimation { scale = scale.closer } }
+                    if value.magnification < 0.83 { withAnimation { scale = scale.wider } }
+                })
+                .onChange(of: scale, initial: true) {
+                    position = newest.date.addingTimeInterval(86_400 - scale.window)
+                }
+                .accessibilityLabel("Pusės metų kreivė")
             }
         }
     }

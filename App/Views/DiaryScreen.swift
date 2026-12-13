@@ -9,7 +9,6 @@ struct DiaryScreen: View {
     @State private var answer = Resource()
     @State private var editor: EditorSeed?
     @State private var viewer: ViewerSeed?
-    @State private var choosingDay = false
     @State private var choosing = false
     @State private var chosen: Set<String> = []
     @State private var picked: Set<String> = []
@@ -18,7 +17,7 @@ struct DiaryScreen: View {
     @State private var page: Page?
 
     private enum Page: Hashable {
-        case days, timeline, gallery, stats, trash
+        case calendar, days, timeline, gallery, stats, trash
     }
 
     private var json: JSON { answer.json }
@@ -47,7 +46,7 @@ struct DiaryScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Mėnuo", systemImage: "calendar") { choosingDay = true }
+                    Button("Kalendorius", systemImage: "calendar") { page = .calendar }
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Dienos kaip galerija", systemImage: "photo.stack") { page = .days }
@@ -77,6 +76,7 @@ struct DiaryScreen: View {
             }
             .navigationDestination(item: $page) { page in
                 switch page {
+                case .calendar: PhotoCalendarScreen(day: $day)
                 case .days: DaysGalleryScreen(day: $day)
                 case .timeline: TimelineScreen(day: $day)
                 case .trash: TimelineScreen(day: $day, trash: true)
@@ -86,9 +86,6 @@ struct DiaryScreen: View {
             }
             .sheet(item: $editor) { seed in
                 EntryEditor(seed: seed) { await load() }
-            }
-            .sheet(isPresented: $choosingDay) {
-                MonthSheet(day: $day)
             }
             .fullScreenCover(item: $viewer) { MediaViewer(seed: $0) }
             .alert("Nepavyko", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {

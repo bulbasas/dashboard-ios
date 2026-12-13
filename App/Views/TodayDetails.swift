@@ -268,6 +268,7 @@ struct HealthMetricsDetail: View {
 
     var body: some View {
         DetailPage(title: "Sveikata", resource: answer) {
+            ScalePicker()
             ForEach(Array(answer.json["metrics"].array.enumerated()), id: \.offset) { _, metric in
                 MetricCard(metric: metric)
             }
