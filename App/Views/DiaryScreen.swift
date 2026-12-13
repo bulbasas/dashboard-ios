@@ -18,7 +18,7 @@ struct DiaryScreen: View {
     @State private var page: Page?
 
     private enum Page: Hashable {
-        case timeline, gallery, stats, trash
+        case days, timeline, gallery, stats, trash
     }
 
     private var json: JSON { answer.json }
@@ -49,10 +49,13 @@ struct DiaryScreen: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Mėnuo", systemImage: "calendar") { choosingDay = true }
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Dienos kaip galerija", systemImage: "photo.stack") { page = .days }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu("Daugiau", systemImage: "ellipsis.circle") {
                         Button("Visi įrašai ir paieška", systemImage: "magnifyingglass") { page = .timeline }
-                        Button("Galerija", systemImage: "photo.on.rectangle.angled") { page = .gallery }
+                        Button("Įrašų nuotraukos", systemImage: "photo.on.rectangle.angled") { page = .gallery }
                         Button("Statistika", systemImage: "chart.bar") { page = .stats }
                         Button("Šiukšlinė", systemImage: "trash") { page = .trash }
                     }
@@ -74,6 +77,7 @@ struct DiaryScreen: View {
             }
             .navigationDestination(item: $page) { page in
                 switch page {
+                case .days: DaysGalleryScreen(day: $day)
                 case .timeline: TimelineScreen(day: $day)
                 case .trash: TimelineScreen(day: $day, trash: true)
                 case .gallery: GalleryScreen(day: $day)

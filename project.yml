@@ -53,6 +53,12 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # The app talks only https to the server of its owner: no encryption of its own.
         ITSAppUsesNonExemptEncryption: false
+        NSHealthShareUsageDescription: Programa skaito Apple Health duomenis (žingsnius, pulsą, miegą, treniruotes) ir siunčia juos į tavo paties serverį.
+    entitlements:
+      path: App/Dash.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.background-delivery: true
     dependencies:
       - package: DashKit
 schemes:

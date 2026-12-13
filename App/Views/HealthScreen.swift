@@ -148,7 +148,7 @@ struct HealthScreen: View {
 }
 
 /// One marker with its half year: the last value, the usual one and the line.
-private struct MetricCard: View {
+struct MetricCard: View {
     let metric: JSON
 
     var body: some View {

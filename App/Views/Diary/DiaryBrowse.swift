@@ -218,14 +218,14 @@ struct GalleryScreen: View {
                         .clipped()
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            viewer = ViewerSeed(items: media.compactMap { $0["id"].string }.map { MediaRef.saved($0) }, start: index)
+                            if let date = item["date"].string {
+                                day = String(date.prefix(10))
+                                dismiss()
+                            }
                         }
                         .contextMenu {
-                            if let date = item["date"].string {
-                                Button("Atidaryti \(String(date.prefix(10)))", systemImage: "calendar") {
-                                    day = String(date.prefix(10))
-                                    dismiss()
-                                }
+                            Button("Rodyti per visą ekraną", systemImage: "arrow.up.left.and.arrow.down.right") {
+                                viewer = ViewerSeed(items: media.compactMap { $0["id"].string }.map { MediaRef.saved($0) }, start: index)
                             }
                         }
                         .onAppear {
@@ -315,5 +315,139 @@ struct DiaryStatsScreen: View {
                     .font(.subheadline)
             }
         }
+    }
+}
+
+/// The days as a gallery: every day the phone took pictures is a tile of its photos; a tap opens that day.
+struct DaysGalleryScreen: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Binding var day: String
+    @State private var months: [(month: String, days: [JSON])] = []
+    /// The month to ask for next; nil when the library has ended.
+    @State private var next: String? = String(Day.today().prefix(7))
+    @State private var problem: String?
+    @State private var loading = false
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
+                ForEach(months, id: \.month) { group in
+                    Section {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                            ForEach(Array(group.days.enumerated()), id: \.offset) { _, item in
+                                Button {
+                                    if let date = item["date"].string {
+                                        day = date
+                                        dismiss()
+                                    }
+                                } label: {
+                                    DayTile(item: item)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } header: {
+                        Text(Day.date(group.month + "-01")?.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "lt_LT"))).capitalized ?? group.month)
+                            .font(.headline)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .glassEffect(.regular, in: .capsule)
+                            .padding(.vertical, 4)
+                    }
+                }
+                if next != nil {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                        .onAppear { Task { await more() } }
+                }
+                if let problem {
+                    Label(problem, systemImage: "wifi.slash").font(.footnote).foregroundStyle(.orange)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 24)
+        }
+        .overlay {
+            if months.isEmpty && next == nil && problem == nil {
+                ContentUnavailableView("Nuotraukų nerasta", systemImage: "photo.stack")
+            }
+        }
+        .page()
+        .navigationTitle("Dienos")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Asks month after month back in time until one has photos; an empty stretch of a year ends the search.
+    private func more() async {
+        guard let api = model.api, !loading else { return }
+        loading = true
+        defer { loading = false }
+        var empty = 0
+        while let month = next, empty < 12 {
+            do {
+                let answer = try JSON(data: try await api.get("/api/diary/photo-days", ["m": month]))
+                let days = answer["days"].array
+                let before = Self.previous(month)
+                next = (answer["first"].string.map { before >= $0 } ?? false) ? before : nil
+                if !days.isEmpty {
+                    months.append((month, days))
+                    return
+                }
+                empty += 1
+            } catch is CancellationError {
+                return
+            } catch {
+                problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko gauti nuotraukų"
+                next = nil
+                return
+            }
+        }
+        next = nil
+    }
+
+    private static func previous(_ month: String) -> String {
+        let parts = month.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 2 else { return month }
+        return parts[1] == 1 ? String(format: "%04d-12", parts[0] - 1) : String(format: "%04d-%02d", parts[0], parts[1] - 1)
+    }
+}
+
+/// A day as a small collage: one large photo and two beside it, the date and the count on top.
+private struct DayTile: View {
+    let item: JSON
+
+    var body: some View {
+        let photos = item["photos"].array.compactMap { $0.string }
+        let date = item["date"].string.flatMap { Day.date($0) }
+        GeometryReader { box in
+            HStack(spacing: 2) {
+                if let first = photos.first {
+                    RemoteImage(path: "/api/diary/phone/\(first)", query: ["s": "t"])
+                }
+                if photos.count >= 3 {
+                    VStack(spacing: 2) {
+                        RemoteImage(path: "/api/diary/phone/\(photos[1])", query: ["s": "t"])
+                        RemoteImage(path: "/api/diary/phone/\(photos[2])", query: ["s": "t"])
+                    }
+                    .frame(width: box.size.width / 3)
+                }
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .overlay(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(date?.formatted(.dateTime.day().weekday(.wide).locale(Locale(identifier: "lt_LT"))) ?? "")
+                    .font(.subheadline.weight(.semibold))
+                Text("\(item["n"].int ?? 0) nuotr.").font(.caption2).opacity(0.85)
+            }
+            .foregroundStyle(.white)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityLabel(item["date"].string ?? "")
     }
 }

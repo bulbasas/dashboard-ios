@@ -2,10 +2,13 @@ import Charts
 import DashKit
 import SwiftUI
 
+/// The first page, laid out like a sports-recovery dashboard: dark tiles with one large number each.
 struct TodayScreen: View {
     @Environment(AppModel.self) private var model
     @State private var home = Resource()
+    @State private var sleep = Resource()
     @State private var settings = false
+    @Environment(\.scenePhase) private var scene
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -16,150 +19,398 @@ struct TodayScreen: View {
                     Freshness(resource: home)
                     if !home.json.isNull {
                         alerts
-                        recovery
-                        LazyVGrid(columns: columns, spacing: 12) { tiles }
+                        LazyVGrid(columns: columns, spacing: 12) { top }
+                        battery
+                        health
+                        stress
+                        LazyVGrid(columns: columns, spacing: 12) { small }
                         tasks
-                        time
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .page()
+            .background(Dark.page.ignoresSafeArea())
             .navigationTitle("Šiandien")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Nustatymai", systemImage: "gearshape") { settings = true }
                 }
             }
-            .refreshable { await home.load("/api/home", model: model) }
-            .task { await home.load("/api/home", model: model) }
+            .refreshable { await load(force: true) }
+            .task {
+                HealthSync.shared.watch(api: model.api)
+                await load()
+            }
+            .onChange(of: scene) { _, now in
+                if now == .active { Task { await load() } }
+            }
             .sheet(isPresented: $settings) { SettingsScreen() }
         }
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// First what the server has, at once; then the fresh readings of Apple Health go up and the page loads again.
+    private func load(force: Bool = false) async {
+        await show()
+        let before = HealthSync.shared.phase
+        await HealthSync.shared.sync(api: model.api, force: force)
+        if case .done(_, let rows) = HealthSync.shared.phase, HealthSync.shared.phase != before, rows > 0 { await show() }
+    }
+
+    private func show() async {
+        async let a: Void = home.load("/api/home", model: model)
+        async let b: Void = sleep.load("/api/d/sleep", model: model)
+        _ = await (a, b)
     }
 
     @ViewBuilder private var alerts: some View {
-        ForEach(Array(home.json["alerts"].array.enumerated()), id: \.offset) { _, alert in
-            Card(title: alert["title_lt"].string ?? "Dėmesio", symbol: "exclamationmark.triangle.fill", tint: alert["level"].string == "crit" ? .red : .orange) {
-                if let detail = alert["detail_lt"].string { Text(detail).font(.subheadline) }
+        ForEach(Array(home.json["alerts"].array.filter { !$0["ok"].bool }.enumerated()), id: \.offset) { _, alert in
+            DarkTile(title: alert["title_lt"].string ?? "Dėmesio") {
+                if let detail = alert["detail_lt"].string { Text(detail).font(.subheadline).foregroundStyle(.orange) }
             }
         }
     }
 
-    @ViewBuilder private var recovery: some View {
-        let day = home.json["recovery"]["today"]
+    // MARK: The four large tiles
+
+    @ViewBuilder private var top: some View {
+        let json = home.json
+        let day = json["recovery"]["today"]
         let score = day["score"].int
-        Card(title: "Atsigavimas", symbol: "bolt.heart.fill", tint: Theme.band(score)) {
-            HStack(spacing: 18) {
-                ScoreRing(score: score)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(score.map { RecoveryBand(score: $0).name } ?? "Nėra duomenų").font(.title3.weight(.semibold))
-                    if let hrv = day["hrv"].double {
-                        Text("HRV \(Fmt.whole(hrv)) ms" + (day["hrvBase"].double.map { " · įprastai \(Fmt.whole($0))" } ?? ""))
+        NavigationLink { RecoveryDetail(recovery: json["recovery"]) } label: {
+            DarkTile(title: "Atsigavimas", link: true) {
+                BigNumber(score.map(String.init) ?? "–", unit: "%", tint: Dark.band(score))
+                Text(score.map { RecoveryBand(score: $0).name } ?? "Nėra duomenų").foregroundStyle(.secondary)
+                Meter(share: Double(score ?? 0) / 100, tint: Dark.band(score))
+            }
+        }
+        let night = sleep.json
+        let hours = night["last"]["total"].double ?? json["sleep"]["last"]["total"].double
+        NavigationLink { SleepDetail(json: night) } label: {
+            DarkTile(title: "Miegas", link: true) {
+                BigNumber(night["score"].int.map(String.init) ?? hours.map { Fmt.number($0, digits: 1) } ?? "–", unit: night["score"].int != nil ? "%" : "h", tint: Dark.violet)
+                Text(night["last"]["totalText"].string ?? hours.map(Fmt.hours) ?? "–").foregroundStyle(.secondary)
+                Meter(share: night["score"].int.map { Double($0) / 100 } ?? min((hours ?? 0) / 8, 1), tint: Dark.violet)
+            }
+        }
+        let load = json["exertion"]
+        NavigationLink { ExertionDetail() } label: {
+            DarkTile(title: "Krūvis", link: true) {
+                BigNumber(load["score"].double.map { Fmt.number($0, digits: 1) } ?? "–", unit: "/10", tint: .orange)
+                Text(load["label"].string ?? "").foregroundStyle(.secondary)
+                Meter(share: (load["score"].double ?? 0) / 10, tint: Dark.green, marks: [load["zone"]["lo"].double, load["zone"]["hi"].double].compactMap { $0 }.map { $0 / 10 })
+            }
+        }
+        let energy = json["energy"]
+        NavigationLink { EnergyDetail() } label: {
+            DarkTile(title: "Energija", link: true) {
+                BigNumber((energy["net"].double ?? energy["out"].double).map { Fmt.whole($0) } ?? "–", unit: "kcal", tint: Dark.green)
+                Text(energy["in"].double.map { "\(Fmt.whole($0)) gauta · \(Fmt.whole(energy["out"].double ?? 0)) išeikvota" } ?? "išeikvota šiandien")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Meter(share: min((energy["out"].double ?? 0) / 3000, 1), tint: Dark.green)
+            }
+        }
+    }
+
+    // MARK: The battery
+
+    /// The charge through the day: the morning starts at the recovery score, every waking hour takes a little,
+    /// a tense hour takes more, a workout the most. An estimate of this app, not a measurement.
+    private var charge: [(hour: Int, level: Double)] {
+        guard let start = home.json["recovery"]["today"]["score"].double else { return [] }
+        var level = start
+        var out: [(Int, Double)] = []
+        let now = Calendar.current.component(.hour, from: Date())
+        for hour in home.json["stressHourly"]["hours"].array {
+            guard let h = hour["h"].int, h <= now else { continue }
+            if !hour["sleep"].bool {
+                level -= 1.2 + (hour["level"].double ?? 20) / 100 * 3.5 + (hour["workout"].bool ? 5 : 0)
+            }
+            out.append((h, min(max(level, 3), 100)))
+        }
+        return out
+    }
+
+    @ViewBuilder private var battery: some View {
+        let points = charge
+        if let now = points.last?.level {
+            let day = home.json["recovery"]["today"]
+            DarkTile(title: "Baterija") {
+                HStack(alignment: .center, spacing: 16) {
+                    BatteryShape(share: now / 100, tint: Dark.band(Int(now)))
+                        .frame(width: 92, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        BigNumber(String(Int(now.rounded())), unit: "%", tint: Dark.band(Int(now)))
+                        Text("ryte \(day["score"].int ?? 0) %" + (day["hrv"].double.map { " · HRV \(Fmt.whole($0)) ms" } ?? ""))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
-                    if let rhr = day["rhr"].double {
-                        Text("Pulsas \(Fmt.whole(rhr))" + (day["rhrBase"].double.map { " · įprastai \(Fmt.whole($0))" } ?? ""))
+                    Spacer(minLength: 0)
+                }
+                Chart {
+                    ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+                        AreaMark(x: .value("Valanda", point.hour), y: .value("Lygis", point.level))
+                            .foregroundStyle(LinearGradient(colors: [Dark.green.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom))
+                        LineMark(x: .value("Valanda", point.hour), y: .value("Lygis", point.level))
+                            .foregroundStyle(Dark.green)
+                            .interpolationMethod(.monotone)
+                    }
+                }
+                .chartXScale(domain: 0...23)
+                .chartYScale(domain: 0...100)
+                .chartXAxis { AxisMarks(values: [0, 6, 12, 18]) { AxisValueLabel() } }
+                .chartYAxis(.hidden)
+                .frame(height: 70)
+                Text("Įvertis: ryto atsigavimas (HRV, pulsas, miegas) minus dienos įtampa ir krūvis.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    // MARK: Health and stress
+
+    @ViewBuilder private var health: some View {
+        let markers = home.json["health"]["markers"].array
+        if !markers.isEmpty {
+            NavigationLink { HealthMetricsDetail() } label: {
+                DarkTile(title: "Sveikata", link: true) {
+                    GeometryReader { box in
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14).fill(Dark.green.opacity(0.28)).frame(height: box.size.height * 0.5)
+                            ForEach(Array(markers.enumerated()), id: \.offset) { index, marker in
+                                let out = marker["outOfRange"].bool
+                                // Two deviations up or down reach the edges of the tile.
+                                let shift = min(max((marker["z"].double ?? 0) / 2.4, -1), 1)
+                                Image(systemName: out ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(.black, out ? Color.orange : Dark.green)
+                                    .position(x: box.size.width * (CGFloat(index) + 0.5) / CGFloat(markers.count),
+                                              y: box.size.height / 2 - CGFloat(shift) * box.size.height * 0.42)
+                            }
+                        }
+                    }
+                    .frame(height: 96)
+                    HStack(spacing: 0) {
+                        ForEach(Array(markers.enumerated()), id: \.offset) { _, marker in
+                            VStack(spacing: 2) {
+                                Text(marker["label"].string ?? marker["id"].string ?? "").font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
+                                Text(marker["value"].double.map { Fmt.number($0, digits: $0 < 20 ? 1 : 0) } ?? "–").font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                     if let sentence = home.json["health"]["sentence"].string {
-                        Text(sentence).foregroundStyle(.secondary)
+                        Text(sentence).font(.subheadline).multilineTextAlignment(.leading)
                     }
                 }
-                .font(.subheadline)
-            }
-            let trend = points(home.json["recovery"]["trend"])
-            if trend.count > 2 {
-                Chart(trend) { point in
-                    BarMark(x: .value("Diena", point.date, unit: .day), y: .value("Balas", point.value))
-                        .foregroundStyle(Theme.band(Int(point.value)).opacity(0.8))
-                }
-                .chartYScale(domain: 0...100)
-                .chartYAxis(.hidden)
-                .frame(height: 64)
-                .accessibilityLabel("Atsigavimas per 30 dienų")
             }
         }
     }
 
-    @ViewBuilder private var tiles: some View {
-        let sleep = home.json["sleep"]
-        if let total = sleep["last"]["total"].double {
-            Tile(title: "Miegas", value: Fmt.hours(total),
-                 note: sleep["avg30"].double.map { "30 d. vidurkis \(Fmt.hours($0))" } ?? "",
-                 symbol: "moon.fill", tint: .indigo)
+    @ViewBuilder private var stress: some View {
+        let hours = home.json["stressHourly"]["hours"].array
+        let last = hours.last { $0["level"].double != nil }
+        if let level = last?["level"].double {
+            NavigationLink { StressDetail() } label: {
+                DarkTile(title: "Įtampa", link: true) {
+                    BigNumber(String(Int(level.rounded())), unit: "", tint: Dark.stress(level))
+                    Text(last?["h"].int.map { String(format: "%02d:00", $0) } ?? "").font(.footnote).foregroundStyle(.secondary)
+                    Chart {
+                        ForEach(Array(hours.enumerated()), id: \.offset) { _, hour in
+                            if let h = hour["h"].int, let value = hour["level"].double {
+                                BarMark(x: .value("Valanda", h), y: .value("Įtampa", value), width: .ratio(0.8))
+                                    .foregroundStyle(hour["sleep"].bool ? Color.blue : Dark.stress(value))
+                            }
+                        }
+                    }
+                    .chartXScale(domain: -0.5...23.5)
+                    .chartYScale(domain: 0...100)
+                    .chartXAxis { AxisMarks(values: [0, 6, 12, 18]) { AxisValueLabel() } }
+                    .frame(height: 110)
+                }
+            }
         }
-        let steps = home.json["stepsEnergy"]
+    }
+
+    // MARK: The small tiles and the tasks
+
+    @ViewBuilder private var small: some View {
+        let json = home.json
+        let steps = json["stepsEnergy"]
         if let today = steps["todaySteps"].double {
-            Tile(title: "Žingsniai", value: Fmt.whole(today),
-                 note: steps["stepsAvg30"].double.map { "vidurkis \(Fmt.whole($0))" } ?? "",
-                 symbol: "figure.walk", tint: .green)
+            DarkTile(title: "Žingsniai") {
+                BigNumber(Fmt.whole(today), unit: "", tint: Dark.green, size: 30)
+                Meter(share: min(today / max(steps["stepsAvg30"].double ?? 8000, 1), 1), tint: Dark.green)
+            }
         }
-        if let kcal = steps["todayKcal"].double {
-            Tile(title: "Aktyvi energija", value: Fmt.whole(kcal), unit: "kcal",
-                 note: steps["yesterdayKcal"].double.map { "vakar \(Fmt.whole($0))" } ?? "",
-                 symbol: "flame.fill", tint: .orange)
+        let pair = json["hrvRhr"]
+        if let hrv = pair["hrv"].double {
+            DarkTile(title: "HRV") {
+                BigNumber(Fmt.whole(hrv), unit: "ms", tint: hrv >= (pair["hrvBase"].double ?? 0) ? Dark.green : .orange, size: 30)
+                Text(pair["hrvBase"].double.map { "įprastai \(Fmt.whole($0))" } ?? "").font(.footnote).foregroundStyle(.secondary)
+            }
         }
-        let exertion = home.json["exertion"]
-        if let score = exertion["score"].double {
-            Tile(title: "Krūvis", value: Fmt.number(score, digits: 0), unit: "/ 10",
-                 note: exertion["label"].string ?? "", symbol: "figure.run", tint: .pink)
+        if let rhr = pair["rhr"].double {
+            DarkTile(title: "Ramybės pulsas") {
+                BigNumber(Fmt.whole(rhr), unit: "k./min", tint: rhr <= (pair["rhrBase"].double ?? 999) ? Dark.green : .orange, size: 30)
+                Text(pair["rhrBase"].double.map { "įprastai \(Fmt.whole($0))" } ?? "").font(.footnote).foregroundStyle(.secondary)
+            }
         }
-        if let weight = home.json["weight"]["latest"]["v"].double {
-            Tile(title: "Svoris", value: Fmt.number(weight, digits: 1), unit: "kg", symbol: "scalemass.fill", tint: .teal)
-        }
-        if let taken = home.json["medications"]["overallPct"].int {
-            Tile(title: "Vaistai", value: "\(taken)", unit: "%", note: "išgerta laiku", symbol: "pills.fill", tint: .blue)
+        if let weight = json["weight"]["latest"]["v"].double {
+            DarkTile(title: "Svoris") {
+                BigNumber(Fmt.number(weight, digits: 1), unit: "kg", tint: .white, size: 30)
+                let trend = points(json["weight"]["trend"])
+                if trend.count > 2 {
+                    Chart(trend) { LineMark(x: .value("Diena", $0.date), y: .value("kg", $0.value)).foregroundStyle(Dark.violet) }
+                        .chartYScale(domain: .automatic(includesZero: false))
+                        .chartXAxis(.hidden)
+                        .chartYAxis(.hidden)
+                        .frame(height: 26)
+                }
+            }
         }
     }
 
     @ViewBuilder private var tasks: some View {
-        let block = home.json["tasks"]
-        if !block.isNull {
-            let counts = block["counts"]
-            Card(title: "Užduotys", symbol: "checklist", tint: Theme.accent) {
-                HStack(spacing: 18) {
-                    count(counts["today"].int, "šiandien")
-                    count(counts["overdue"].int, "vėluoja", tint: (counts["overdue"].int ?? 0) > 0 ? .red : .primary)
-                    count(counts["inbox"].int, "gautieji")
-                    count(counts["doneToday"].int, "atlikta", tint: .green)
+        let counts = home.json["tasks"]["counts"]
+        if !home.json["tasks"].isNull {
+            DarkTile(title: "Užduotys") {
+                HStack(spacing: 0) {
+                    count(counts["today"].int, "šiandien", .white)
+                    count(counts["doneToday"].int, "atlikta", Dark.green)
+                    count(counts["overdue"].int, "vėluoja", (counts["overdue"].int ?? 0) > 0 ? .red : .white)
+                    count(counts["inbox"].int, "gautieji", .white)
                 }
-                let lines = (block["focus"].array + block["doing"].array + block["overdue"].array + block["dueToday"].array)
-                    .compactMap { $0["title"].string }
-                ForEach(Array(lines.prefix(6).enumerated()), id: \.offset) { _, title in
-                    Label(title, systemImage: "circle").font(.subheadline).lineLimit(2)
+                ForEach(Array(home.json["tasks"]["focus"].array.prefix(3).enumerated()), id: \.offset) { _, task in
+                    Label(task["title"].string ?? "", systemImage: "star.fill").font(.subheadline).lineLimit(1)
                 }
             }
         }
     }
 
-    @ViewBuilder private var time: some View {
-        let toggl = home.json["toggl"]
-        if toggl["connected"].bool, let week = toggl["hoursThisWeek"].double {
-            Card(title: "Laikas šią savaitę", symbol: "timer", tint: .pink) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(Fmt.hours(week)).font(.title2.weight(.semibold)).monospacedDigit()
-                    Spacer()
-                    if let last = toggl["hoursLastWeek"].double {
-                        Text("praėjusią \(Fmt.hours(last))").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                ForEach(Array(toggl["top5"].array.enumerated()), id: \.offset) { _, row in
-                    HStack {
-                        Text(row["project"].string ?? "Be projekto")
-                        Spacer()
-                        Text(Fmt.hours(row["hoursThisWeek"].double ?? 0)).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    .font(.subheadline)
-                }
-            }
-        }
-    }
-
-    private func count(_ value: Int?, _ name: String, tint: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value.map(String.init) ?? "–").font(.title2.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
+    private func count(_ value: Int?, _ name: String, _ tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value.map(String.init) ?? "–").font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
             Text(name).font(.caption).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The colours of the dark pages.
+enum Dark {
+    static let page = LinearGradient(colors: [Color(red: 0.22, green: 0.17, blue: 0.08), Color(red: 0.07, green: 0.07, blue: 0.08), .black],
+                                     startPoint: .top, endPoint: .center)
+    static let tile = Color.white.opacity(0.07)
+    static let green = Color(red: 0.42, green: 0.90, blue: 0.45)
+    static let violet = Color(red: 0.55, green: 0.56, blue: 0.98)
+    static let yellow = Color(red: 0.98, green: 0.76, blue: 0.25)
+
+    static func band(_ score: Int?) -> Color {
+        guard let score else { return .secondary }
+        return score >= 67 ? green : score >= 34 ? yellow : Color(red: 0.98, green: 0.36, blue: 0.33)
+    }
+
+    static func stress(_ level: Double) -> Color {
+        level < 25 ? .blue : level < 50 ? green : level < 75 ? .orange : .red
+    }
+}
+
+/// A dark block with a small title in capitals; `link` adds the arrow of a tile that opens.
+struct DarkTile<Content: View>: View {
+    let title: String
+    var link = false
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title.uppercased()).font(.caption.weight(.semibold)).kerning(0.8).foregroundStyle(.secondary)
+                Spacer()
+                if link { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Dark.tile, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 1))
+        .foregroundStyle(.white)
+        .contentShape(Rectangle())
+    }
+}
+
+struct BigNumber: View {
+    let text: String
+    let unit: String
+    let tint: Color
+    var size: CGFloat = 42
+
+    init(_ text: String, unit: String, tint: Color, size: CGFloat = 42) {
+        self.text = text
+        self.unit = unit
+        self.tint = tint
+        self.size = size
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(text).font(.system(size: size, weight: .bold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
+            if !unit.isEmpty { Text(unit).font(.system(size: size * 0.42, weight: .semibold, design: .rounded)).opacity(0.8) }
+        }
+        .foregroundStyle(tint)
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
+    }
+}
+
+/// A thin bar filled to a share, with optional marks of a target zone.
+struct Meter: View {
+    let share: Double
+    let tint: Color
+    var marks: [Double] = []
+
+    var body: some View {
+        GeometryReader { box in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.12))
+                Capsule().fill(tint).frame(width: box.size.width * CGFloat(min(max(share, 0), 1)))
+                ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
+                    Rectangle().fill(tint).frame(width: 2, height: 14).offset(x: box.size.width * CGFloat(min(max(mark, 0), 1)))
+                }
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .frame(height: 6)
+        .padding(.top, 4)
+    }
+}
+
+struct BatteryShape: View {
+    let share: Double
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { box in
+            HStack(spacing: 3) {
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.5), lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(tint)
+                        .frame(width: max((box.size.width - 15) * CGFloat(min(max(share, 0.04), 1)), 6))
+                        .padding(4)
+                        .animation(.spring(duration: 0.8), value: share)
+                }
+                RoundedRectangle(cornerRadius: 2).fill(.white.opacity(0.5)).frame(width: 4, height: box.size.height * 0.36)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -190,6 +441,23 @@ struct SettingsScreen: View {
                     LabeledContent("Adresas", value: model.api?.base.host() ?? "–")
                 }
                 Section {
+                    let health = HealthSync.shared
+                    if !health.available {
+                        Text("Šiame įrenginyje Apple Health nėra.").foregroundStyle(.secondary)
+                    } else if health.enabled {
+                        LabeledContent("Būsena", value: healthText)
+                        Button("Sinchronizuoti dabar") { Task { await health.sync(api: model.api, force: true) } }
+                            .disabled(health.phase == .working)
+                        Button("Išjungti", role: .destructive) { health.disconnect() }
+                    } else {
+                        Button("Prijungti Apple Health") { Task { await health.connect(api: model.api) } }
+                    }
+                } header: {
+                    Text("Apple Health")
+                } footer: {
+                    Text("Programa pati nuskaito žingsnius, pulsą, HRV, miegą, svorį ir treniruotes ir nusiunčia į serverį tai, ko jame dar nėra. Maisto duomenų neliečia.")
+                }
+                Section {
                     Button("Atsijungti", role: .destructive) { asking = true }
                 } footer: {
                     Text("Atsijungus iš šio iPhone ištrinami išsaugoti duomenys. Serveryje niekas nesikeičia.")
@@ -209,6 +477,16 @@ struct SettingsScreen: View {
                     model.signOut()
                 }
             }
+        }
+    }
+
+    private var healthText: String {
+        switch HealthSync.shared.phase {
+        case .off: "Išjungta"
+        case .idle: "Įjungta"
+        case .working: "Siunčiama…"
+        case .done(let date, let rows): "\(date.formatted(date: .omitted, time: .shortened)) · naujų eilučių \(rows)"
+        case .failed(let text): "Klaida: \(text)"
         }
     }
 
