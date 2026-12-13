@@ -7,6 +7,7 @@ struct TodayScreen: View {
     @Environment(AppModel.self) private var model
     @State private var home = Resource()
     @State private var sleep = Resource()
+    @State private var power = Resource()
     @State private var settings = false
     @Environment(\.scenePhase) private var scene
 
@@ -63,7 +64,8 @@ struct TodayScreen: View {
     private func show() async {
         async let a: Void = home.load("/api/home", model: model)
         async let b: Void = sleep.load("/api/d/sleep", model: model)
-        _ = await (a, b)
+        async let c: Void = power.load("/api/d/battery", model: model)
+        _ = await (a, b, c)
     }
 
     @ViewBuilder private var alerts: some View {
@@ -144,7 +146,32 @@ struct TodayScreen: View {
         return (last.hour...23).map { ($0, max(last.level - pace * Double($0 - last.hour), 3)) }
     }
 
+    /// The battery of the server, from the HRV readings round the clock; the estimate below stands in until the server has it.
     @ViewBuilder private var battery: some View {
+        let data = BatteryData(power.json)
+        if let level = data.level {
+            NavigationLink { BatteryDetail() } label: {
+                DarkTile(title: "Baterija", link: true) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        BigNumber(String(Int(level.rounded())), unit: "", tint: BatteryData.tint(level))
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(data.label).font(.subheadline.weight(.semibold))
+                            Text(data.time).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Meter(share: level / 100, tint: BatteryData.tint(level))
+                    BatteryLine(points: data.recent(hours: 12), typical: data.typical, sleep: data.sleep)
+                        .frame(height: 150)
+                        .padding(.top, 12)
+                }
+            }
+        } else {
+            estimate
+        }
+    }
+
+    @ViewBuilder private var estimate: some View {
         let points = charge
         if let last = points.last {
             let now = last.level
@@ -264,7 +291,7 @@ struct TodayScreen: View {
                     Chart {
                         ForEach(Array(hours.enumerated()), id: \.offset) { _, hour in
                             if let h = hour["h"].int, let value = hour["level"].double {
-                                BarMark(x: .value("Valanda", h), y: .value("Įtampa", value), width: .ratio(0.8))
+                                BarMark(xStart: .value("Nuo", Double(h) - 0.4), xEnd: .value("Iki", Double(h) + 0.4), y: .value("Įtampa", value))
                                     .foregroundStyle(hour["sleep"].bool ? Color.blue : Dark.stress(value))
                             }
                         }

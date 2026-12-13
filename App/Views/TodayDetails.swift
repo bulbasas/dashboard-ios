@@ -224,7 +224,7 @@ struct StressDetail: View {
                     Chart {
                         ForEach(Array(bins.enumerated()), id: \.offset) { _, bin in
                             if let i = bin["i"].double, let value = bin["level"].double {
-                                BarMark(x: .value("Laikas", i + 0.5), y: .value("Įtampa", value), width: .ratio(0.85))
+                                BarMark(xStart: .value("Nuo", i + 0.08), xEnd: .value("Iki", i + 0.92), y: .value("Įtampa", value))
                                     .foregroundStyle(bin["sleep"].bool ? Color.blue : Dark.stress(value))
                             }
                         }
