@@ -169,6 +169,12 @@ struct TaskDetailSheet: View {
     @State private var hasDue = false
     @State private var due = Date()
     @State private var estimate = 0
+
+    /// The usual lengths, and the task's own one when it is none of them.
+    private static func durations(with current: Int) -> [Int] {
+        let usual = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240]
+        return current > 0 && !usual.contains(current) ? (usual + [current]).sorted() : usual
+    }
     @State private var energy = ""
     @State private var repeatRule = ""
     @State private var waitingOn = ""
@@ -269,7 +275,12 @@ struct TaskDetailSheet: View {
             .pickerStyle(.segmented)
             Picker("Trukmė", selection: $estimate) {
                 Text("–").tag(0)
-                ForEach([5, 15, 30, 60, 120, 240], id: \.self) { Text(Fmt.minutes($0)).tag($0) }
+                ForEach(Self.durations(with: estimate), id: \.self) { Text(Fmt.minutes($0)).tag($0) }
+            }
+            LabeledContent("Sava trukmė, min") {
+                TextField("–", value: Binding(get: { estimate == 0 ? nil : estimate }, set: { estimate = min(max($0 ?? 0, 0), 1440) }), format: .number)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
             }
             Picker("Energija", selection: $energy) {
                 ForEach(Self.energies, id: \.0) { Text($0.1).tag($0.0) }

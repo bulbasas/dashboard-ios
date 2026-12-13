@@ -127,7 +127,8 @@ final class QuickParseTests: XCTestCase {
         XCTAssertEqual(task.title, "Nueiti iki parduotuvės #h 9:5")
         XCTAssertNil(task.area)
         XCTAssertNil(task.due)
-        XCTAssertEqual(task.estimate, 30)
+        XCTAssertEqual(task.estimate, 40)
+        XCTAssertEqual(parse("Planas 1.5h").estimate, 90)
         XCTAssertEqual(parse("Vaistai 08:30").when, "2026-12-09")
     }
 }

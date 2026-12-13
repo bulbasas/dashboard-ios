@@ -25,7 +25,6 @@ public enum QuickParse {
         ["ketvirtad", "четверг", "thursday"], ["penktad", "пятниц", "friday"], ["šeštad", "sestad", "суббот", "saturday"],
         ["sekmad", "воскресень", "sunday"],
     ]
-    private static let sizes = [5, 15, 30, 60, 120, 240]
 
     public static func parse(_ text: String, areas: [String], today: String, in zone: TimeZone = .current) -> QuickTask {
         var task = QuickTask()
@@ -64,7 +63,8 @@ public enum QuickParse {
                 continue
             }
             if let minutes = minutes(word) {
-                task.estimate = sizes.min { abs($0 - minutes) < abs($1 - minutes) }
+                // The server takes any whole number of minutes from 1 to a day.
+                task.estimate = min(max(minutes, 1), 1440)
                 continue
             }
             words.append(raw)
@@ -95,11 +95,11 @@ public enum QuickParse {
     }
 
     private static func minutes(_ word: String) -> Int? {
-        let digits = word.prefix { $0.isNumber }
-        guard !digits.isEmpty, let n = Int(digits), n > 0 else { return nil }
-        switch String(word.dropFirst(digits.count)) {
-        case "m", "min", "мин", "м": return n
-        case "h", "val", "ч", "час": return n * 60
+        let number = word.prefix { $0.isNumber || $0 == "." || $0 == "," }
+        guard let n = Double(number.replacingOccurrences(of: ",", with: ".")), n > 0 else { return nil }
+        switch String(word.dropFirst(number.count)) {
+        case "m", "min", "мин", "м": return n == n.rounded() ? Int(n) : nil
+        case "h", "val", "ч", "час": return Int((n * 60).rounded())
         default: return nil
         }
     }
