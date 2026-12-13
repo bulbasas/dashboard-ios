@@ -78,6 +78,65 @@ final class API: Sendable {
         return try JSON(data: try await send(r))
     }
 
+    /// A request without a body: DELETE, or POST of an action.
+    @discardableResult
+    func call(_ method: String, _ path: String, _ query: [String: String] = [:]) async throws -> JSON {
+        var r = request(path, query)
+        r.httpMethod = method
+        return try JSON(data: try await send(r))
+    }
+
+    /// Sends a file as the body itself; the server reads its name from a header.
+    func upload(_ path: String, data: Data, filename: String) async throws -> JSON {
+        var r = request(path, [:])
+        r.httpMethod = "POST"
+        r.timeoutInterval = 300
+        r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        r.setValue(filename.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file", forHTTPHeaderField: "x-filename")
+        let (answer, response): (Data, URLResponse)
+        do {
+            (answer, response) = try await session.upload(for: r, from: data)
+        } catch {
+            throw APIError.offline
+        }
+        guard let http = response as? HTTPURLResponse else { throw APIError.badAnswer }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        let json = try? JSON(data: answer)
+        guard (200..<300).contains(http.statusCode), let json else {
+            throw APIError.server(http.statusCode, json?["error"]["message"].string ?? json?["error"].string)
+        }
+        return json
+    }
+
+    /// The address and the header of a file behind the sign-in, for a video player.
+    func signed(_ path: String) -> (url: URL, headers: [String: String])? {
+        guard let url = request(path, [:]).url else { return nil }
+        return (url, ["Cookie": "\(AuthCookie.name)=\(token)"])
+    }
+
+    /// Exchanges the code of the sign-in page for the cookie value.
+    static func exchange(base: URL, code: String, verifier: String) async throws -> String {
+        let session = URLSession(configuration: configuration())
+        defer { session.finishTasksAndInvalidate() }
+        guard let url = URL(string: base.absoluteString + "/api/auth/google/exchange") else { throw APIError.badAddress }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "verifier": verifier])
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw APIError.offline
+        }
+        guard let http = response as? HTTPURLResponse else { throw APIError.badAnswer }
+        let json = try? JSON(data: data)
+        guard http.statusCode == 200, let token = json?["token"].string else {
+            throw APIError.server(http.statusCode, json?["error"]["message"].string ?? json?["error"].string)
+        }
+        return token
+    }
+
     private func request(_ path: String, _ query: [String: String]) -> URLRequest {
         var parts = URLComponents(string: base.absoluteString) ?? URLComponents()
         parts.path = path

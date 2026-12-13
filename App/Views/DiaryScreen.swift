@@ -1,12 +1,25 @@
 import DashKit
+import MapKit
 import SwiftUI
 
+/// A day of the diary: what was written, what gathered by itself, the pictures, the places.
 struct DiaryScreen: View {
     @Environment(AppModel.self) private var model
     @State private var day = Day.today()
     @State private var answer = Resource()
-    @State private var writing = false
+    @State private var editor: EditorSeed?
+    @State private var viewer: ViewerSeed?
+    @State private var choosingDay = false
     @State private var choosing = false
+    @State private var chosen: Set<String> = []
+    @State private var picked: Set<String> = []
+    @State private var allPhotos = false
+    @State private var problem: String?
+    @State private var page: Page?
+
+    private enum Page: Hashable {
+        case timeline, gallery, stats, trash
+    }
 
     private var json: JSON { answer.json }
 
@@ -14,10 +27,14 @@ struct DiaryScreen: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
+                    week
                     Freshness(resource: answer)
                     if !json.isNull {
                         summary
+                        mood
                         entries
+                        board
+                        map
                         feed
                         past
                     }
@@ -30,22 +47,50 @@ struct DiaryScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Pasirinkti dieną", systemImage: "calendar") { choosing = true }
+                    Button("Mėnuo", systemImage: "calendar") { choosingDay = true }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Ankstesnė diena", systemImage: "chevron.left") { move(-1) }
-                    Button("Kita diena", systemImage: "chevron.right") { move(1) }
-                        .disabled(day >= Day.today())
-                    Button("Naujas įrašas", systemImage: "square.and.pencil") { writing = true }
+                    Menu("Daugiau", systemImage: "ellipsis.circle") {
+                        Button("Visi įrašai ir paieška", systemImage: "magnifyingglass") { page = .timeline }
+                        Button("Galerija", systemImage: "photo.on.rectangle.angled") { page = .gallery }
+                        Button("Statistika", systemImage: "chart.bar") { page = .stats }
+                        Button("Šiukšlinė", systemImage: "trash") { page = .trash }
+                    }
+                    Button("Naujas įrašas", systemImage: "square.and.pencil") { write() }
                 }
             }
             .refreshable { await load() }
-            .task(id: day) { await load() }
-            .sheet(isPresented: $writing) {
-                NewEntrySheet(day: day) { await load() }
+            .task(id: day) {
+                chosen = []
+                picked = []
+                choosing = false
+                allPhotos = false
+                await load()
+                // Weather and the sources of today come a little later.
+                if json["refreshing"].bool {
+                    try? await Task.sleep(for: .seconds(7))
+                    if !Task.isCancelled { await load() }
+                }
             }
-            .sheet(isPresented: $choosing) {
-                DayPicker(day: $day)
+            .navigationDestination(item: $page) { page in
+                switch page {
+                case .timeline: TimelineScreen(day: $day)
+                case .trash: TimelineScreen(day: $day, trash: true)
+                case .gallery: GalleryScreen(day: $day)
+                case .stats: DiaryStatsScreen()
+                }
+            }
+            .sheet(item: $editor) { seed in
+                EntryEditor(seed: seed) { await load() }
+            }
+            .sheet(isPresented: $choosingDay) {
+                MonthSheet(day: $day)
+            }
+            .fullScreenCover(item: $viewer) { MediaViewer(seed: $0) }
+            .alert("Nepavyko", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("Gerai", role: .cancel) {}
+            } message: {
+                Text(problem ?? "")
             }
         }
     }
@@ -56,13 +101,51 @@ struct DiaryScreen: View {
         return date.formatted(.dateTime.weekday(.abbreviated).day().month(.wide).year().locale(Locale(identifier: "lt_LT")))
     }
 
-    private func move(_ days: Int) {
-        if let next = Day.shifted(day, by: days), next <= Day.today() { day = next }
-    }
-
     private func load() async {
         await answer.load("/api/diary/day", ["date": day], model: model)
     }
+
+    /// A new entry with what is ticked on the screen.
+    private func write() {
+        let photos = boardItems.filter { chosen.contains($0.id) }.compactMap { item -> String? in
+            if case .phone(let ref) = item { return ref }
+            return nil
+        }
+        editor = EditorSeed(day: day, photos: photos, links: Array(picked))
+    }
+
+    // MARK: The week
+
+    private var week: some View {
+        let days = json["week"].array
+        return HStack(spacing: 4) {
+            ForEach(Array(days.enumerated()), id: \.offset) { _, item in
+                let date = item["date"].string ?? ""
+                let current = date == day
+                Button {
+                    if date <= Day.today() { withAnimation(.snappy) { day = date } }
+                } label: {
+                    VStack(spacing: 3) {
+                        Text(Day.date(date)?.formatted(.dateTime.weekday(.narrow).locale(Locale(identifier: "lt_LT"))) ?? "")
+                            .font(.caption2)
+                            .foregroundStyle(current ? Color.white.opacity(0.85) : Color.secondary)
+                        Text(String(Int(date.suffix(2)) ?? 0)).font(.callout.weight(.semibold)).monospacedDigit()
+                        Circle()
+                            .fill((item["n"].int ?? 0) > 0 ? (current ? Color.white : Theme.accent) : Color.clear)
+                            .frame(width: 5, height: 5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .foregroundStyle(current ? Color.white : date > Day.today() ? Color.secondary : Color.primary)
+                    .background(current ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Color.clear), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(date > Day.today())
+            }
+        }
+    }
+
+    // MARK: The numbers of the day
 
     @ViewBuilder private var summary: some View {
         let stats = json["stats"]
@@ -72,6 +155,9 @@ struct DiaryScreen: View {
                 stat(stats["recovery"].int.map(String.init), "atsigavimas", "bolt.heart.fill", Theme.band(stats["recovery"].int))
                 stat(stats["steps"].double.map(Fmt.whole), "žingsniai", "figure.walk", .green)
             }
+            ForEach(json["holidays"].array.compactMap { $0["name"].string ?? $0.string }, id: \.self) { name in
+                Label(name, systemImage: "flag.fill").font(.subheadline).foregroundStyle(Theme.accent)
+            }
             if let weather = json["weather"]["line"].string ?? json["weather"]["text"].string {
                 Label(weather, systemImage: "cloud.sun").font(.subheadline)
             }
@@ -80,8 +166,8 @@ struct DiaryScreen: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            ForEach(Array(json["place"]["stops"].array.compactMap { $0["name"].string }.uniqued().prefix(4).enumerated()), id: \.offset) { _, name in
-                Label(name, systemImage: "mappin.and.ellipse").font(.subheadline).foregroundStyle(.secondary)
+            if let area = json["place"]["area"].string {
+                Label(area, systemImage: "mappin.and.ellipse").font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }
@@ -96,63 +182,177 @@ struct DiaryScreen: View {
         .accessibilityElement(children: .combine)
     }
 
+    private static let faces = ["😞", "🙁", "😐", "🙂", "😄"]
+
+    private var mood: some View {
+        let now = json["mood"].int ?? json["mood"]["mood"].int
+        return Card(title: "Nuotaika", symbol: "face.smiling", tint: Theme.amber) {
+            HStack(spacing: 0) {
+                ForEach(1...5, id: \.self) { value in
+                    Button {
+                        Task { await setMood(now == value ? nil : value) }
+                    } label: {
+                        Text(Self.faces[value - 1])
+                            .font(.system(size: now == value ? 38 : 28))
+                            .opacity(now == nil || now == value ? 1 : 0.35)
+                            .frame(maxWidth: .infinity)
+                            .animation(.spring(duration: 0.3), value: now)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Nuotaika \(value) iš 5")
+                }
+            }
+            .sensoryFeedback(.selection, trigger: now)
+        }
+    }
+
+    private func setMood(_ value: Int?) async {
+        guard let api = model.api else { return }
+        do {
+            try await api.send("POST", "/api/diary/mood", body: ["date": day, "mood": value.map { $0 as Any } ?? NSNull()])
+            await load()
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
+        }
+    }
+
+    // MARK: The entries
+
     @ViewBuilder private var entries: some View {
         let list = json["entries"].array
         if list.isEmpty {
-            Card {
-                Text("Šiai dienai įrašų nėra").foregroundStyle(.secondary)
+            Button {
+                write()
+            } label: {
+                Card {
+                    Label("Kas šią dieną buvo?", systemImage: "square.and.pencil").foregroundStyle(.secondary)
+                }
             }
+            .buttonStyle(.plain)
         }
         ForEach(Array(list.enumerated()), id: \.offset) { _, entry in
+            EntryCard(entry: entry) { items, index in
+                viewer = ViewerSeed(items: items, start: index)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { editor = EditorSeed(day: day, entry: entry) }
+            .contextMenu {
+                Button("Taisyti", systemImage: "pencil") { editor = EditorSeed(day: day, entry: entry) }
+                Button("Ištrinti", systemImage: "trash", role: .destructive) { Task { await delete(entry) } }
+            }
+        }
+    }
+
+    private func delete(_ entry: JSON) async {
+        guard let api = model.api, let id = entry["id"].int else { return }
+        do {
+            try await api.call("DELETE", "/api/diary/entries/\(id)")
+            await load()
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko ištrinti"
+        }
+    }
+
+    // MARK: The board of the day
+
+    /// Everything the phone shot that day: photos, videos, screenshots.
+    private var boardItems: [MediaRef] {
+        var items: [MediaRef] = []
+        for item in json["feed"].array {
+            items += item["photos"].array.compactMap { $0.string }.map { MediaRef.phone($0) }
+            items += item["videos"].array.compactMap { video in video["ref"].string.map { MediaRef.video($0, length: video["dur"].string) } }
+        }
+        return items
+    }
+
+    @ViewBuilder private var board: some View {
+        let items = boardItems
+        if !items.isEmpty {
             Card {
-                HStack(alignment: .firstTextBaseline) {
-                    if let title = entry["title"].string { Text(title).font(.headline) }
+                HStack {
+                    Label("Dienos lenta", systemImage: "square.grid.3x3.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
-                    if let time = entry["local_time"].string { Text(time).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
+                    if choosing && !chosen.isEmpty {
+                        Button("Į įrašą (\(chosen.count))") { write() }.buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                    Button(choosing ? "Baigti" : "Pasirinkti") {
+                        withAnimation {
+                            choosing.toggle()
+                            if !choosing { chosen = [] }
+                        }
+                    }
+                    .controlSize(.small)
                 }
-                if let body = entry["body"].string {
-                    Text(body).textSelection(.enabled)
+                let shown = allPhotos ? items : Array(items.prefix(12))
+                MediaBoard(items: shown, choosing: choosing, chosen: $chosen) { index in
+                    viewer = ViewerSeed(items: items, start: index)
                 }
-                let media = entry["media"].array.compactMap { $0["id"].string }
-                if !media.isEmpty {
-                    strip(media.map { ("/api/diary/media/\($0)", "m") })
-                }
-                let labels = entry["tags"].array.compactMap { $0.string }.map { "#\($0)" } + entry["people"].array.compactMap { $0.string }
-                if !labels.isEmpty {
-                    Text(labels.joined(separator: "  ")).font(.footnote).foregroundStyle(Theme.accent)
-                }
-                if let place = entry["place"].string {
-                    Label(place, systemImage: "mappin").font(.footnote).foregroundStyle(.secondary)
+                if items.count > shown.count {
+                    Button("Rodyti visas (\(items.count))") { withAnimation { allPhotos = true } }.font(.subheadline)
                 }
             }
         }
     }
 
+    // MARK: The places
+
+    private struct Stop: Identifiable {
+        let id: Int
+        let name: String
+        let place: CLLocationCoordinate2D
+    }
+
+    @ViewBuilder private var map: some View {
+        let track = json["place"]["track"].array.compactMap { point -> CLLocationCoordinate2D? in
+            guard let lat = point[0].double, let lon = point[1].double else { return nil }
+            return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        }
+        let stops = json["place"]["stops"].array.enumerated().compactMap { index, stop -> Stop? in
+            guard let lat = stop["lat"].double, let lon = stop["lon"].double else { return nil }
+            let name = stop["name"].string ?? stop["area"].string ?? (stop["home"].bool ? "Namai" : "\(index + 1)")
+            return Stop(id: index, name: name, place: CLLocationCoordinate2D(latitude: lat, longitude: lon))
+        }
+        if !stops.isEmpty || track.count > 1 {
+            Card(title: "Vietos", symbol: "map.fill", tint: .green) {
+                Map(initialPosition: .automatic) {
+                    if track.count > 1 { MapPolyline(coordinates: track).stroke(Theme.accent, lineWidth: 3) }
+                    ForEach(stops) { stop in
+                        Marker(stop.name, coordinate: stop.place).tint(Theme.accent)
+                    }
+                }
+                .frame(height: 220)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .id(day)
+                ForEach(stops.prefix(6)) { stop in
+                    let item = json["place"]["stops"][stop.id]
+                    HStack {
+                        Text(stop.name).font(.subheadline)
+                        Spacer()
+                        Text([item["time"].string, item["km"].double.map { Fmt.number($0, digits: 1) + " km" }].compactMap { $0 }.joined(separator: " · "))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: What gathered by itself
+
     @ViewBuilder private var feed: some View {
         let items = json["feed"].array
         if !items.isEmpty {
-            Card(title: "Dienos įvykiai", symbol: "list.bullet.below.rectangle") {
+            Card {
+                HStack {
+                    Label("Iš šios dienos", systemImage: "list.bullet.below.rectangle").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    if !picked.isEmpty {
+                        Button("Į įrašą (\(picked.count))") { write() }.buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                }
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     if index > 0 { Divider() }
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: Theme.symbol(item["icon"].string))
-                            .foregroundStyle(Theme.tone(item["tone"].string))
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item["title"].string ?? "")
-                            if let meta = item["meta"].string {
-                                Text(meta).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        if let time = item["time"].string {
-                            Text(time).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                    }
-                    let photos = item["photos"].array.compactMap { $0.string }
-                    if !photos.isEmpty {
-                        strip(photos.prefix(40).map { ("/api/diary/phone/\($0)", "t") })
-                    }
+                    FeedRow(item: item, picked: $picked)
                 }
             }
         }
@@ -165,12 +365,14 @@ struct DiaryScreen: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     if index > 0 { Divider() }
                     Button {
-                        if let date = item["date"].string { day = String(date.prefix(10)) }
+                        if let date = item["date"].string ?? item["local_date"].string { withAnimation { day = date } }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item["date"].string.map { String($0.prefix(4)) } ?? "").font(.footnote.weight(.semibold)).foregroundStyle(Theme.accent)
+                            Text([item["date"].string ?? item["local_date"].string, item["years"].int.map { "prieš \($0) m." }].compactMap { $0 }.joined(separator: " · "))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                             if let title = item["title"].string { Text(title).font(.subheadline.weight(.semibold)) }
-                            if let text = item["text"].string { Text(text).font(.subheadline).lineLimit(4) }
+                            if let text = item["text"].string ?? item["body"].string { Text(text).font(.subheadline).lineLimit(4) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -180,105 +382,91 @@ struct DiaryScreen: View {
             }
         }
     }
-
-    /// A row of pictures: (path, size).
-    private func strip(_ pictures: [(String, String)]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 6) {
-                ForEach(Array(pictures.enumerated()), id: \.offset) { _, picture in
-                    RemoteImage(path: picture.0, query: ["s": picture.1])
-                        .frame(width: 96, height: 96)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-            }
-        }
-        .frame(height: 96)
-    }
 }
 
-private extension Array where Element: Hashable {
-    /// Without repeats, in the first order.
-    func uniqued() -> [Element] {
-        var seen = Set<Element>()
-        return filter { seen.insert($0).inserted }
-    }
-}
-
-private struct DayPicker: View {
-    @Binding var day: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var date = Date()
+/// One thing the day gathered; the plus takes it into the next entry.
+private struct FeedRow: View {
+    let item: JSON
+    @Binding var picked: Set<String>
+    @State private var open = false
 
     var body: some View {
-        NavigationStack {
-            DatePicker("Diena", selection: $date, in: ...Date(), displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .environment(\.locale, Locale(identifier: "lt_LT"))
-                .padding()
-                .navigationTitle("Diena")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Šiandien") { day = Day.today(); dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button("Rodyti") { day = Day.string(date); dismiss() } }
+        let key = item["key"].string ?? ""
+        let details = item["details"].array.compactMap { $0.string }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: Theme.symbol(item["icon"].string))
+                    .foregroundStyle(Theme.tone(item["tone"].string))
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item["title"].string ?? "")
+                    if let meta = item["meta"].string {
+                        Text(meta).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
+                Spacer(minLength: 0)
+                if let time = item["time"].string {
+                    Text(time).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                }
+                if !key.isEmpty && item["pick"] != .bool(false) {
+                    Button {
+                        if picked.contains(key) { picked.remove(key) } else { picked.insert(key) }
+                    } label: {
+                        Image(systemName: picked.contains(key) ? "checkmark.circle.fill" : "plus.circle")
+                            .font(.title3)
+                            .foregroundStyle(picked.contains(key) ? Color.green : Color.secondary)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Pridėti prie įrašo")
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { if !details.isEmpty { withAnimation(.snappy) { open.toggle() } } }
+            if open {
+                ForEach(Array(details.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.footnote).foregroundStyle(.secondary).padding(.leading, 36)
+                }
+            }
         }
-        .presentationDetents([.medium, .large])
-        .onAppear { date = Day.date(day) ?? Date() }
     }
 }
 
-struct NewEntrySheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let day: String
-    let saved: () async -> Void
-    @State private var text = ""
-    @State private var busy = false
-    @State private var problem: String?
-    /// The same for every try, so a repeat after a lost answer makes no second entry.
-    @State private var clientID = UUID().uuidString.lowercased()
-    @FocusState private var typing: Bool
+/// An entry as the day shows it.
+struct EntryCard: View {
+    let entry: JSON
+    let open: ([MediaRef], Int) -> Void
+    @State private var none: Set<String> = []
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 8) {
-                TextEditor(text: $text)
-                    .focused($typing)
-                    .scrollContentBackground(.hidden)
-                if let problem {
-                    Text(problem).font(.footnote).foregroundStyle(.red)
+        Card {
+            HStack(alignment: .firstTextBaseline) {
+                if let title = entry["title"].string { Text(title).font(.headline) }
+                Spacer()
+                if let rating = entry["rating"].int, rating > 0 {
+                    Text(String(repeating: "★", count: rating)).font(.footnote).foregroundStyle(Theme.amber)
                 }
+                if let time = entry["local_time"].string { Text(time).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
             }
-            .padding(.horizontal, 16)
-            .navigationTitle(day == Day.today() ? "Naujas įrašas" : day)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Atšaukti") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Išsaugoti") { Task { await save() } }
-                        .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+            if let body = entry["body"].string {
+                Text(body)
             }
-            .onAppear { typing = true }
-            .interactiveDismissDisabled(!text.isEmpty)
-        }
-    }
-
-    private func save() async {
-        guard let api = model.api, !busy else { return }
-        busy = true
-        defer { busy = false }
-        var entry: [String: Any] = ["date": day, "body": text.trimmingCharacters(in: .whitespacesAndNewlines), "client_id": clientID]
-        if day == Day.today() {
-            let now = Calendar.current.dateComponents([.hour, .minute], from: Date())
-            entry["time"] = String(format: "%02d:%02d", now.hour ?? 0, now.minute ?? 0)
-        }
-        do {
-            try await api.send("POST", "/api/diary/entries", body: entry)
-            await saved()
-            dismiss()
-        } catch {
-            problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
+            let media = entry["media"].array.compactMap { $0["id"].string }.map { MediaRef.saved($0) }
+            if !media.isEmpty {
+                MediaBoard(items: media, chosen: $none) { open(media, $0) }
+            }
+            ForEach(Array(entry["links"].array.enumerated()), id: \.offset) { _, link in
+                Label([link["title"].string, link["meta"].string].compactMap { $0 }.joined(separator: " · "), systemImage: Theme.symbol(link["icon"].string))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.tone(link["tone"].string))
+            }
+            let labels = entry["tags"].array.compactMap { $0.string }.map { "#\($0)" } + entry["people"].array.compactMap { $0.string }.map { "@\($0)" }
+            if !labels.isEmpty {
+                Text(labels.joined(separator: "  ")).font(.footnote).foregroundStyle(Theme.accent)
+            }
+            if let place = entry["place"].string {
+                Label(place, systemImage: "mappin").font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
 }

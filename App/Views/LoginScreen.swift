@@ -60,6 +60,17 @@ struct LoginScreen: View {
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .disabled(busy || server.isEmpty || password.isEmpty)
+                Button {
+                    Task { await google() }
+                } label: {
+                    Label("Prisijungti su Google", systemImage: "person.crop.circle.badge.checkmark")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .disabled(busy || server.isEmpty)
                 Spacer()
                 Spacer()
             }
@@ -68,6 +79,18 @@ struct LoginScreen: View {
         .onAppear {
             server = model.lastServer
             focus = server.isEmpty ? .server : .password
+        }
+    }
+
+    private func google() async {
+        guard !busy, !server.isEmpty else { return }
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            _ = try await model.signInWithGoogle(server: server)
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko prisijungti"
         }
     }
 

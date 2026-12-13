@@ -7,12 +7,14 @@ struct HealthScreen: View {
     @State private var sleep = Resource()
     @State private var metrics = Resource()
     @State private var workouts = Resource()
+    @State private var labs = Resource()
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     Freshness(resource: metrics)
+                    if !labs.json.isNull { labsCard }
                     if !sleep.json.isNull { sleepCard }
                     ForEach(Array(metrics.json["metrics"].array.enumerated()), id: \.offset) { _, metric in
                         MetricCard(metric: metric)
@@ -33,7 +35,32 @@ struct HealthScreen: View {
         async let a: Void = sleep.load("/api/d/sleep", model: model)
         async let b: Void = metrics.load("/api/d/health", model: model)
         async let c: Void = workouts.load("/api/workouts", model: model)
-        _ = await (a, b, c)
+        async let d: Void = labs.load("/api/labs", model: model)
+        _ = await (a, b, c, d)
+    }
+
+    private var labsCard: some View {
+        let flagged = labs.json["flagged"].array.count
+        let last = labs.json["dates"].array.compactMap { $0.string }.max()
+        return NavigationLink {
+            LabsScreen()
+        } label: {
+            Card(title: "Tyrimai", symbol: "testtube.2", tint: .red) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(flagged == 0 ? "Viskas normoje" : "\(flagged) už normos ribų")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(flagged == 0 ? Color.primary : Color.red)
+                        Text("\(labs.json["analytes"].array.count) rodikliai" + (last.map { " · paskutinis \($0)" } ?? ""))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var sleepCard: some View {

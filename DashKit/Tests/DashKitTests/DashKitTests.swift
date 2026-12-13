@@ -93,3 +93,41 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(String(decoding: FormBody.encode([("password", "a b&c=ž"), ("next", "/")]), as: UTF8.self), "password=a%20b%26c%3D%C5%BE&next=%2F")
     }
 }
+
+final class QuickParseTests: XCTestCase {
+    private let zone = TimeZone(identifier: "Europe/Vilnius")!
+    private let areas = ["home", "health", "finance", "it"]
+
+    private func parse(_ text: String) -> QuickTask {
+        // 2026-12-09 is a Wednesday.
+        QuickParse.parse(text, areas: areas, today: "2026-12-09", in: zone)
+    }
+
+    func testMarks() {
+        let task = parse("Paskambinti į banką rytoj 10:00 #fin !1 15min")
+        XCTAssertEqual(task.title, "Paskambinti į banką")
+        XCTAssertEqual(task.when, "2026-12-10")
+        XCTAssertEqual(task.time, "10:00")
+        XCTAssertEqual(task.area, "finance")
+        XCTAssertEqual(task.priority, 1)
+        XCTAssertEqual(task.estimate, 15)
+    }
+
+    func testDueAndWeekdays() {
+        XCTAssertEqual(parse("Сдать отчёт до пятницы").due, "2026-12-11")
+        XCTAssertEqual(parse("Сдать отчёт до пятницы").title, "Сдать отчёт")
+        XCTAssertEqual(parse("Baseinas trečiadienį").when, "2026-12-16")
+        XCTAssertEqual(parse("Gym +3 1h").when, "2026-12-12")
+        XCTAssertEqual(parse("Gym +3 1h").estimate, 60)
+    }
+
+    func testLeavesTheRest() {
+        // "#h" fits two areas, "iki" has no date after it, 40 minutes round to 30.
+        let task = parse("Nueiti iki parduotuvės #h 40min 9:5")
+        XCTAssertEqual(task.title, "Nueiti iki parduotuvės #h 9:5")
+        XCTAssertNil(task.area)
+        XCTAssertNil(task.due)
+        XCTAssertEqual(task.estimate, 30)
+        XCTAssertEqual(parse("Vaistai 08:30").when, "2026-12-09")
+    }
+}

@@ -31,6 +31,16 @@ final class AppModel {
         api = API(base: url, token: token)
     }
 
+    /// Sign-in with the Google account the server lets in. False: the person closed the sheet.
+    func signInWithGoogle(server: String) async throws -> Bool {
+        guard let url = ServerAddress.url(from: server) else { throw APIError.badAddress }
+        guard let token = try await GoogleSignIn.signIn(base: url) else { return false }
+        Keychain.set(token, for: Self.tokenKey)
+        UserDefaults.standard.set(url.absoluteString, forKey: Self.serverKey)
+        api = API(base: url, token: token)
+        return true
+    }
+
     /// Forgets the token and everything saved from the server. The address stays for the next sign-in.
     func signOut() {
         Keychain.delete(Self.tokenKey)
