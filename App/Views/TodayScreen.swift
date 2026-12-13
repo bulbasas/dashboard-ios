@@ -136,37 +136,77 @@ struct TodayScreen: View {
         return out
     }
 
+    /// Where the charge goes by the evening if the rest of the day costs as much as the day so far.
+    private func forecast(_ points: [(hour: Int, level: Double)]) -> [(hour: Int, level: Double)] {
+        guard let last = points.last, last.hour < 23, let first = points.first else { return [] }
+        let awake = home.json["stressHourly"]["hours"].array.filter { ($0["h"].int ?? 99) <= last.hour && !$0["sleep"].bool }.count
+        let pace = awake > 0 ? max((first.level - last.level) / Double(awake), 1.2) : 2.5
+        return (last.hour...23).map { ($0, max(last.level - pace * Double($0 - last.hour), 3)) }
+    }
+
     @ViewBuilder private var battery: some View {
         let points = charge
-        if let now = points.last?.level {
+        if let last = points.last {
+            let now = last.level
             let day = home.json["recovery"]["today"]
+            let ahead = forecast(points)
+            let nights = home.json["stressHourly"]["hours"].array.filter { $0["sleep"].bool }.compactMap { $0["h"].int }
+            let scale = LinearGradient(
+                stops: [.init(color: Dark.red, location: 0), .init(color: Dark.yellow, location: 0.38), .init(color: Dark.green, location: 0.72), .init(color: Dark.green, location: 1)],
+                startPoint: .bottom, endPoint: .top)
             DarkTile(title: "Baterija") {
-                HStack(alignment: .center, spacing: 16) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    BigNumber(String(Int(now.rounded())), unit: "%", tint: Dark.band(Int(now)))
                     BatteryShape(share: now / 100, tint: Dark.band(Int(now)))
-                        .frame(width: 92, height: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        BigNumber(String(Int(now.rounded())), unit: "%", tint: Dark.band(Int(now)))
-                        Text("ryte \(day["score"].int ?? 0) %" + (day["hrv"].double.map { " · HRV \(Fmt.whole($0)) ms" } ?? ""))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                        .frame(width: 46, height: 22)
                     Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("ryte \(day["score"].int ?? 0) %")
+                        if let evening = ahead.last?.level { Text("vakare ~\(Int(evening.rounded())) %") }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 }
                 Chart {
+                    ForEach(nights, id: \.self) { hour in
+                        RectangleMark(xStart: .value("Nuo", Double(hour) - 0.5), xEnd: .value("Iki", Double(hour) + 0.5), yStart: .value("0", 0), yEnd: .value("100", 100))
+                            .foregroundStyle(Dark.violet.opacity(0.10))
+                    }
                     ForEach(Array(points.enumerated()), id: \.offset) { _, point in
-                        AreaMark(x: .value("Valanda", point.hour), y: .value("Lygis", point.level))
-                            .foregroundStyle(LinearGradient(colors: [Dark.green.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom))
-                        LineMark(x: .value("Valanda", point.hour), y: .value("Lygis", point.level))
-                            .foregroundStyle(Dark.green)
-                            .interpolationMethod(.monotone)
+                        AreaMark(x: .value("Valanda", Double(point.hour)), y: .value("Lygis", point.level))
+                            .foregroundStyle(scale.opacity(0.22))
+                            .interpolationMethod(.catmullRom)
+                            .alignsMarkStylesWithPlotArea()
+                        LineMark(x: .value("Valanda", Double(point.hour)), y: .value("Lygis", point.level), series: .value("Eilė", "diena"))
+                            .foregroundStyle(scale)
+                            .lineStyle(StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.catmullRom)
+                            .alignsMarkStylesWithPlotArea()
+                    }
+                    ForEach(Array(ahead.enumerated()), id: \.offset) { _, point in
+                        LineMark(x: .value("Valanda", Double(point.hour)), y: .value("Lygis", point.level), series: .value("Eilė", "prognozė"))
+                            .foregroundStyle(scale.opacity(0.55))
+                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [2, 6]))
+                            .alignsMarkStylesWithPlotArea()
+                    }
+                    PointMark(x: .value("Valanda", Double(last.hour)), y: .value("Lygis", now))
+                        .symbolSize(420)
+                        .foregroundStyle(Dark.band(Int(now)).opacity(0.25))
+                    PointMark(x: .value("Valanda", Double(last.hour)), y: .value("Lygis", now))
+                        .symbolSize(90)
+                        .foregroundStyle(Dark.band(Int(now)))
+                }
+                .chartXScale(domain: -0.5...23.5)
+                .chartYScale(domain: 0...100)
+                .chartXAxis { AxisMarks(values: [0, 6, 12, 18]) { value in AxisValueLabel { if let hour = value.as(Double.self) { Text("\(Int(hour)):00") } } } }
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: [0, 50, 100]) { _ in
+                        AxisGridLine().foregroundStyle(.primary.opacity(0.08))
+                        AxisValueLabel().foregroundStyle(.tertiary)
                     }
                 }
-                .chartXScale(domain: 0...23)
-                .chartYScale(domain: 0...100)
-                .chartXAxis { AxisMarks(values: [0, 6, 12, 18]) { AxisValueLabel() } }
-                .chartYAxis(.hidden)
-                .frame(height: 70)
-                Text("Įvertis: ryto atsigavimas (HRV, pulsas, miegas) minus dienos įtampa ir krūvis.")
+                .frame(height: 130)
+                Text("Įvertis: ryto atsigavimas (HRV, pulsas, miegas) minus dienos įtampa ir krūvis. Punktyras: prognozė iki vakaro.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -404,17 +444,19 @@ struct BatteryShape: View {
 
     var body: some View {
         GeometryReader { box in
-            HStack(spacing: 3) {
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.secondary, lineWidth: 2)
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(tint)
-                        .frame(width: max((box.size.width - 15) * CGFloat(min(max(share, 0.04), 1)), 6))
-                        .padding(4)
-                        .animation(.spring(duration: 0.8), value: share)
+            let filled = Int((min(max(share, 0), 1) * 5).rounded(.up))
+            HStack(spacing: 2) {
+                HStack(spacing: 2) {
+                    ForEach(0..<5, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(index < max(filled, 1) ? AnyShapeStyle(tint) : AnyShapeStyle(.primary.opacity(0.12)))
+                    }
                 }
-                RoundedRectangle(cornerRadius: 2).fill(.secondary).frame(width: 4, height: box.size.height * 0.36)
+                .padding(3)
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(.secondary.opacity(0.7), lineWidth: 1.5))
+                Capsule().fill(.secondary.opacity(0.7)).frame(width: 3, height: box.size.height * 0.4)
             }
+            .animation(.spring(duration: 0.8), value: filled)
         }
         .accessibilityHidden(true)
     }
