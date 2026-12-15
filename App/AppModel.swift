@@ -2,11 +2,18 @@ import DashKit
 import Foundation
 import Observation
 
+/// The tabs at the bottom.
+enum AppTab: Hashable {
+    case today, tasks, diary, health
+}
+
 /// Who is signed in and to which server. The address is typed in by the owner; the app knows no server of its own.
 @MainActor
 @Observable
 final class AppModel {
     private(set) var api: API?
+    /// The tab on the screen; a tile of the first page may change it.
+    var tab = AppTab.today
 
     private static let serverKey = "server"
     private static let tokenKey = "token"
@@ -47,6 +54,7 @@ final class AppModel {
         DiskCache.answers.clear()
         DiskCache.images.clear()
         ImageStore.forgetAll()
+        tab = .today
         api = nil
     }
 }

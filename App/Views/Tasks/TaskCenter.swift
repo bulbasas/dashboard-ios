@@ -139,6 +139,36 @@ struct TaskToastBar: View {
     }
 }
 
+private struct OpenedTask: Identifiable {
+    let id: Int
+}
+
+/// What a screen with tasks needs around it: the bar with the last change, the card of a task, the words about a failure.
+private struct TaskDesk: ViewModifier {
+    let center: TaskCenter
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom) { TaskToastBar() }
+            .animation(.snappy, value: center.toast)
+            .environment(center)
+            .sheet(item: Binding(get: { center.opened.map(OpenedTask.init) }, set: { center.opened = $0?.id })) { task in
+                TaskDetailSheet(id: task.id).environment(center)
+            }
+            .alert("Nepavyko", isPresented: Binding(get: { center.problem != nil }, set: { if !$0 { center.problem = nil } })) {
+                Button("Gerai", role: .cancel) {}
+            } message: {
+                Text(center.problem ?? "")
+            }
+    }
+}
+
+extension View {
+    func taskDesk(_ center: TaskCenter) -> some View {
+        modifier(TaskDesk(center: center))
+    }
+}
+
 /// One task in a list: a tick that answers the finger, swipes for the usual moves, a long press for the rest.
 struct TaskRow: View {
     @Environment(TaskCenter.self) private var center

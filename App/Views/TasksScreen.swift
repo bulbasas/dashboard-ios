@@ -86,25 +86,11 @@ struct TasksScreen: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { TaskToastBar() }
-        .animation(.snappy, value: center.toast)
-        .environment(center)
+        .taskDesk(center)
         .sheet(isPresented: $adding) {
             QuickAddSheet(today: mode == .day, area: addArea).environment(center)
         }
-        .sheet(item: Binding(get: { center.opened.map(OpenedTask.init) }, set: { center.opened = $0?.id })) { task in
-            TaskDetailSheet(id: task.id).environment(center)
-        }
-        .alert("Nepavyko", isPresented: Binding(get: { center.problem != nil }, set: { if !$0 { center.problem = nil } })) {
-            Button("Gerai", role: .cancel) {}
-        } message: {
-            Text(center.problem ?? "")
-        }
     }
-}
-
-private struct OpenedTask: Identifiable {
-    let id: Int
 }
 
 /// Today: the main ones, what is being done, the rest; a ring that closes as the day gets done.

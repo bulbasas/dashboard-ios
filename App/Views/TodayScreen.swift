@@ -8,6 +8,8 @@ struct TodayScreen: View {
     @State private var home = Resource()
     @State private var sleep = Resource()
     @State private var power = Resource()
+    @State private var desk = Resource()
+    @State private var center = TaskCenter()
     @State private var settings = false
     @Environment(\.scenePhase) private var scene
 
@@ -49,8 +51,12 @@ struct TodayScreen: View {
             .onChange(of: scene) { _, now in
                 if now == .active { Task { await load() } }
             }
+            .onChange(of: center.version) {
+                Task { await desk.load("/api/tasks/overview", model: model) }
+            }
             .sheet(isPresented: $settings) { SettingsScreen() }
         }
+        .taskDesk(center)
     }
 
     /// First what the server has, at once; then the fresh readings of Apple Health go up and the page loads again.
@@ -65,14 +71,34 @@ struct TodayScreen: View {
         async let a: Void = home.load("/api/home", model: model)
         async let b: Void = sleep.load("/api/d/sleep", model: model)
         async let c: Void = power.load("/api/d/battery", model: model)
-        _ = await (a, b, c)
+        async let d: Void = desk.load("/api/tasks/overview", model: model)
+        _ = await (a, b, c, d)
     }
 
     @ViewBuilder private var alerts: some View {
         ForEach(Array(home.json["alerts"].array.filter { !$0["ok"].bool }.enumerated()), id: \.offset) { _, alert in
-            DarkTile(title: alert["title_lt"].string ?? "Dėmesio") {
-                if let detail = alert["detail_lt"].string { Text(detail).font(.subheadline).foregroundStyle(.orange) }
+            NavigationLink { reason(alert) } label: {
+                DarkTile(title: alert["title_lt"].string ?? "Dėmesio", link: true) {
+                    if let detail = alert["detail_lt"].string {
+                        Text(detail).font(.subheadline).foregroundStyle(.orange).multilineTextAlignment(.leading)
+                    }
+                }
             }
+        }
+    }
+
+    /// The page with the marker a warning is about.
+    @ViewBuilder private func reason(_ alert: JSON) -> some View {
+        switch alert["rule"].string {
+        case "rhr_high": HealthMetricsDetail(only: "rhr")
+        case "hrv_low": HealthMetricsDetail(only: "hrv")
+        case "wrist_temp_high": HealthMetricsDetail(only: "temp")
+        case "resp_rate_high": HealthMetricsDetail(only: "resp")
+        case "spo2_low": HealthMetricsDetail(only: "spo2")
+        case "sleep_short": SleepDetail(json: sleep.json)
+        case "recovery_low_streak": RecoveryDetail(recovery: home.json["recovery"])
+        case "weight_drift": WeightDetail(weight: home.json["weight"])
+        default: AlertDetail(alert: alert, home: home.json)
         }
     }
 
@@ -311,53 +337,78 @@ struct TodayScreen: View {
         let json = home.json
         let steps = json["stepsEnergy"]
         if let today = steps["todaySteps"].double {
-            DarkTile(title: "Žingsniai") {
-                BigNumber(Fmt.whole(today), unit: "", tint: Dark.green, size: 30)
-                Meter(share: min(today / max(steps["stepsAvg30"].double ?? 8000, 1), 1), tint: Dark.green)
+            NavigationLink { StepsDetail(steps: steps) } label: {
+                DarkTile(title: "Žingsniai", link: true) {
+                    BigNumber(Fmt.whole(today), unit: "", tint: Dark.green, size: 30)
+                    Meter(share: min(today / max(steps["stepsAvg30"].double ?? 8000, 1), 1), tint: Dark.green)
+                }
             }
         }
         let pair = json["hrvRhr"]
         if let hrv = pair["hrv"].double {
-            DarkTile(title: "HRV") {
-                BigNumber(Fmt.whole(hrv), unit: "ms", tint: hrv >= (pair["hrvBase"].double ?? 0) ? Dark.green : .orange, size: 30)
-                Text(pair["hrvBase"].double.map { "įprastai \(Fmt.whole($0))" } ?? "").font(.footnote).foregroundStyle(.secondary)
+            NavigationLink { HealthMetricsDetail(only: "hrv") } label: {
+                DarkTile(title: "HRV", link: true) {
+                    BigNumber(Fmt.whole(hrv), unit: "ms", tint: hrv >= (pair["hrvBase"].double ?? 0) ? Dark.green : .orange, size: 30)
+                    Text(pair["hrvBase"].double.map { "įprastai \(Fmt.whole($0))" } ?? "").font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         if let rhr = pair["rhr"].double {
-            DarkTile(title: "Ramybės pulsas") {
-                BigNumber(Fmt.whole(rhr), unit: "k./min", tint: rhr <= (pair["rhrBase"].double ?? 999) ? Dark.green : .orange, size: 30)
-                Text(pair["rhrBase"].double.map { "įprastai \(Fmt.whole($0))" } ?? "").font(.footnote).foregroundStyle(.secondary)
+            NavigationLink { HealthMetricsDetail(only: "rhr") } label: {
+                DarkTile(title: "Ramybės pulsas", link: true) {
+                    BigNumber(Fmt.whole(rhr), unit: "k./min", tint: rhr <= (pair["rhrBase"].double ?? 999) ? Dark.green : .orange, size: 30)
+                    Text(pair["rhrBase"].double.map { "įprastai \(Fmt.whole($0))" } ?? "").font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         if let weight = json["weight"]["latest"]["v"].double {
-            DarkTile(title: "Svoris") {
-                BigNumber(Fmt.number(weight, digits: 1), unit: "kg", tint: .primary, size: 30)
-                let trend = points(json["weight"]["trend"])
-                if trend.count > 2 {
-                    Chart(trend) { LineMark(x: .value("Diena", $0.date), y: .value("kg", $0.value)).foregroundStyle(Dark.violet) }
-                        .chartYScale(domain: .automatic(includesZero: false))
-                        .chartXAxis(.hidden)
-                        .chartYAxis(.hidden)
-                        .frame(height: 26)
+            NavigationLink { WeightDetail(weight: json["weight"]) } label: {
+                DarkTile(title: "Svoris", link: true) {
+                    BigNumber(Fmt.number(weight, digits: 1), unit: "kg", tint: .primary, size: 30)
+                    let trend = points(json["weight"]["trend"])
+                    if trend.count > 2 {
+                        Chart(trend) { LineMark(x: .value("Diena", $0.date), y: .value("kg", $0.value)).foregroundStyle(Dark.violet) }
+                            .chartYScale(domain: .automatic(includesZero: false))
+                            .chartXAxis(.hidden)
+                            .chartYAxis(.hidden)
+                            .frame(height: 26)
+                    }
                 }
             }
         }
     }
 
+    /// Three open tasks to tick here: the main ones first, then what is being done, what is late and what is due today.
+    private var nearest: [TaskItem] {
+        let json = desk.json
+        let all = json["focus"].array + json["doing"].array + json["overdue"].array + json["due_today"].array
+        var seen: Set<Int> = []
+        let open = all.compactMap(TaskItem.init).filter { item in
+            item.json["closed_at"].string == nil && !center.hidden.contains(item.id) && seen.insert(item.id).inserted
+        }
+        return Array(open.prefix(3))
+    }
+
     @ViewBuilder private var tasks: some View {
-        let counts = home.json["tasks"]["counts"]
-        if !home.json["tasks"].isNull {
-            DarkTile(title: "Užduotys") {
-                HStack(spacing: 0) {
-                    count(counts["today"].int, "šiandien", .primary)
-                    count(counts["doneToday"].int, "atlikta", Dark.green)
-                    count(counts["overdue"].int, "vėluoja", (counts["overdue"].int ?? 0) > 0 ? .red : .primary)
-                    count(counts["inbox"].int, "gautieji", .primary)
+        let counts = desk.json["counts"]
+        if !counts.isNull {
+            DarkTile(title: "Užduotys", link: true) {
+                Button {
+                    model.tab = .tasks
+                } label: {
+                    HStack(spacing: 0) {
+                        count(counts["today"].int, "šiandien", .primary)
+                        count(counts["done_today"].int, "atlikta", Dark.green)
+                        count(counts["overdue"].int, "vėluoja", (counts["overdue"].int ?? 0) > 0 ? .red : .primary)
+                        count(counts["inbox"].int, "gautieji", .primary)
+                    }
+                    .contentShape(Rectangle())
                 }
-                ForEach(Array(home.json["tasks"]["focus"].array.prefix(3).enumerated()), id: \.offset) { _, task in
-                    Label(task["title"].string ?? "", systemImage: "star.fill").font(.subheadline).lineLimit(1)
-                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Atidaro užduotis")
+                ForEach(nearest) { TaskRow(item: $0) }
             }
+            .onTapGesture { model.tab = .tasks }
         }
     }
 

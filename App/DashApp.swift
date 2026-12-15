@@ -19,14 +19,15 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
         if model.api == nil {
             LoginScreen()
         } else {
-            TabView {
-                Tab("Šiandien", systemImage: "sun.max.fill") { TodayScreen() }
-                Tab("Užduotys", systemImage: "checklist") { TasksScreen() }
-                Tab("Dienoraštis", systemImage: "book.closed.fill") { DiaryScreen() }
-                Tab("Sveikata", systemImage: "heart.fill") { HealthScreen() }
+            TabView(selection: $model.tab) {
+                Tab("Šiandien", systemImage: "sun.max.fill", value: AppTab.today) { TodayScreen() }
+                Tab("Užduotys", systemImage: "checklist", value: AppTab.tasks) { TasksScreen() }
+                Tab("Dienoraštis", systemImage: "book.closed.fill", value: AppTab.diary) { DiaryScreen() }
+                Tab("Sveikata", systemImage: "heart.fill", value: AppTab.health) { HealthScreen() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         }

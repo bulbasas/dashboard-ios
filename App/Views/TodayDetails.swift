@@ -262,17 +262,125 @@ struct StressDetail: View {
     }
 }
 
+/// The markers of health with half a year of each; `only` leaves one of them.
 struct HealthMetricsDetail: View {
     @Environment(AppModel.self) private var model
+    var only: String?
     @State private var answer = Resource()
 
     var body: some View {
-        DetailPage(title: "Sveikata", resource: answer) {
+        let metrics = answer.json["metrics"].array.filter { only == nil || $0["id"].string == only }
+        DetailPage(title: only == nil ? "Sveikata" : metrics.first?["label"].string ?? "Sveikata", resource: answer) {
             ScalePicker()
-            ForEach(Array(answer.json["metrics"].array.enumerated()), id: \.offset) { _, metric in
+            ForEach(Array(metrics.enumerated()), id: \.offset) { _, metric in
                 MetricCard(metric: metric)
             }
         }
         .task { await answer.load("/api/d/health", model: model) }
+    }
+}
+
+/// The steps of two weeks, as the first page has them.
+struct StepsDetail: View {
+    let steps: JSON
+    @State private var picked: Date?
+
+    var body: some View {
+        let days = points(steps["days"])
+        let usual = steps["stepsAvg30"].double
+        let chosen = picked.flatMap { date in days.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }
+        let value = chosen?.value ?? steps["todaySteps"].double
+        DetailPage(title: "Žingsniai") {
+            DarkTile(title: chosen.map { Day.string($0.date) } ?? "Šiandien") {
+                BigNumber(value.map(Fmt.whole) ?? "–", unit: "", tint: Dark.green, size: 56)
+                if let usual { Text("įprastai \(Fmt.whole(usual))").foregroundStyle(.secondary) }
+                if days.count > 1 {
+                    Chart {
+                        ForEach(days) { day in
+                            BarMark(x: .value("Diena", day.date, unit: .day), y: .value("Žingsniai", day.value))
+                                .foregroundStyle(Dark.green.opacity(chosen == nil || chosen?.id == day.id ? 1 : 0.35))
+                        }
+                        if let usual {
+                            RuleMark(y: .value("Įprastai", usual)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        }
+                    }
+                    .chartXSelection(value: $picked)
+                    .frame(height: 180)
+                    .sensoryFeedback(.selection, trigger: chosen?.id)
+                }
+            }
+            DarkTile(title: "Palyginimas") {
+                Line(name: "Vakar", value: steps["yesterdaySteps"].double.map(Fmt.whole) ?? "–")
+                Line(name: "30 dienų vidurkis", value: usual.map(Fmt.whole) ?? "–")
+            }
+        }
+    }
+}
+
+/// The weight of a month, as the first page has it.
+struct WeightDetail: View {
+    let weight: JSON
+    @State private var picked: Date?
+
+    var body: some View {
+        let days = points(weight["trend"])
+        let chosen = picked.flatMap { date in days.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }
+        let value = chosen?.value ?? weight["latest"]["v"].double
+        DetailPage(title: "Svoris") {
+            DarkTile(title: chosen.map { Day.string($0.date) } ?? "Paskutinis") {
+                BigNumber(value.map { Fmt.number($0, digits: 1) } ?? "–", unit: "kg", tint: .primary, size: 56)
+                if days.count > 1 {
+                    Chart {
+                        ForEach(days) { day in
+                            LineMark(x: .value("Diena", day.date), y: .value("kg", day.value)).foregroundStyle(Dark.violet)
+                            PointMark(x: .value("Diena", day.date), y: .value("kg", day.value)).foregroundStyle(Dark.violet).symbolSize(chosen?.id == day.id ? 120 : 24)
+                        }
+                    }
+                    .chartYScale(domain: .automatic(includesZero: false))
+                    .chartXSelection(value: $picked)
+                    .frame(height: 180)
+                    .sensoryFeedback(.selection, trigger: chosen?.id)
+                }
+            }
+            if let first = days.first, let last = days.last, days.count > 1 {
+                let change = last.value - first.value
+                DarkTile(title: "30 dienų") {
+                    Line(name: "Pokytis", value: (change > 0 ? "+" : "") + Fmt.number(change, digits: 1) + " kg")
+                    Line(name: "Mažiausias", value: Fmt.number(days.map(\.value).min() ?? 0, digits: 1) + " kg")
+                    Line(name: "Didžiausias", value: Fmt.number(days.map(\.value).max() ?? 0, digits: 1) + " kg")
+                }
+            }
+        }
+    }
+}
+
+/// A warning that has no marker of its own: its words, and the list it was made from.
+struct AlertDetail: View {
+    let alert: JSON
+    let home: JSON
+
+    var body: some View {
+        DetailPage(title: "Įspėjimas") {
+            DarkTile(title: alert["title_lt"].string ?? "Dėmesio") {
+                if let detail = alert["detail_lt"].string { Text(detail).font(.subheadline) }
+                if let since = alert["since"].string { Line(name: "Nuo", value: since) }
+            }
+            if alert["rule"].string == "import_stale" {
+                DarkTile(title: "Duomenų šaltiniai") {
+                    ForEach(Array(home["importHealth"].array.enumerated()), id: \.offset) { _, source in
+                        Line(name: source["source"].string ?? "–", value: source["ageH"].double.map { "prieš \(Fmt.whole($0)) val." } ?? "–",
+                             tint: source["stale"].bool ? .orange : .primary)
+                    }
+                }
+            }
+            if alert["rule"].string == "meds_missed" {
+                DarkTile(title: "Vaistai šiandien ir vakar") {
+                    ForEach(Array((home["medications"]["today"].array + home["medications"]["yesterday"].array).enumerated()), id: \.offset) { _, dose in
+                        Line(name: dose["medication"].string ?? "–",
+                             value: [dose["d"].string, dose["status"].string == "Taken" ? "išgerta" : "neišgerta"].compactMap { $0 }.joined(separator: " · "))
+                    }
+                }
+            }
+        }
     }
 }
