@@ -134,6 +134,33 @@ struct Freshness: View {
     }
 }
 
+/// The bar at the bottom with what was just done and the way back.
+struct NoticeBar: View {
+    let text: String
+    var symbol = "checkmark.circle.fill"
+    var tint = Color.green
+    /// The name of the button; none without a way back.
+    var action: String?
+    let perform: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text).font(.subheadline).lineLimit(1)
+            Spacer(minLength: 0)
+            if let action {
+                Button(action, action: perform).font(.subheadline.weight(.semibold))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+}
+
 /// A picture that needs the sign-in.
 struct RemoteImage: View {
     @Environment(AppModel.self) private var model
@@ -178,6 +205,17 @@ struct ScoreRing: View {
 }
 
 extension View {
+    /// The question before typed text is thrown away; `keep` is there when it can wait as a draft.
+    func askToDiscard(_ asking: Binding<Bool>, keep: (@MainActor () -> Void)? = nil, discard: @escaping @MainActor () -> Void) -> some View {
+        alert("Išmesti pakeitimus?", isPresented: asking) {
+            Button("Išmesti", role: .destructive, action: discard)
+            if let keep { Button("Palikti juodraštį", action: keep) }
+            Button("Tęsti", role: .cancel) {}
+        } message: {
+            Text("Tai, kas parašyta, dar neišsaugota.")
+        }
+    }
+
     /// The look of every scrolling screen.
     func page() -> some View {
         self.scrollContentBackground(.hidden).background(Backdrop().ignoresSafeArea())

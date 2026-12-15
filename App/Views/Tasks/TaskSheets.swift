@@ -28,6 +28,10 @@ struct QuickAddSheet: View {
     @State private var areas = Resource()
     @State private var busy = false
     @State private var problem: String?
+    @State private var leaving = false
+    /// Saved or thrown away: there is no draft to keep any more.
+    @State private var finished = false
+    @Environment(\.scenePhase) private var scene
     @FocusState private var typing: Bool
 
     init(today: Bool, area: String? = nil) {
@@ -36,6 +40,8 @@ struct QuickAddSheet: View {
     }
 
     private var choices: [AreaChoice] { AreaChoice.list(areas.json) }
+    private var draft: TaskDraft { TaskDraft(text: text, today: today, area: area) }
+    private var dirty: Bool { !draft.isEmpty }
 
     private var parsed: QuickTask {
         var task = QuickParse.parse(text, areas: choices.map(\.code), today: Day.today())
@@ -77,16 +83,55 @@ struct QuickAddSheet: View {
             .navigationTitle("Nauja užduotis")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Atšaukti") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Atšaukti") {
+                        if dirty { leaving = true } else { dismiss() }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Išsaugoti") { Task { await save(task) } }
                         .disabled(busy || task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .task { await areas.load("/api/tasks/areas", model: model) }
-            .onAppear { typing = true }
+            .onAppear {
+                restore()
+                typing = true
+            }
+            .interactiveDismissDisabled(dirty)
+            .askToDiscard($leaving, keep: later, discard: {
+                finished = true
+                Drafts.task = nil
+                dismiss()
+            })
+            .task(id: draft) {
+                try? await Task.sleep(for: .milliseconds(800))
+                if !Task.isCancelled { keep() }
+            }
+            .onChange(of: scene) { _, now in
+                if now != .active { keep() }
+            }
+            .onDisappear(perform: keep)
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// Closes and leaves the draft for another time.
+    private func later() {
+        keep()
+        dismiss()
+    }
+
+    private func keep() {
+        if !finished { Drafts.task = dirty ? draft : nil }
+    }
+
+    /// The task that was not finished last time; an area chosen just now wins over the old one.
+    private func restore() {
+        guard text.isEmpty, let old = Drafts.task else { return }
+        text = old.text
+        today = old.today
+        if area == nil { area = old.area }
     }
 
     @ViewBuilder private func chips(_ task: QuickTask) -> some View {
@@ -137,6 +182,8 @@ struct QuickAddSheet: View {
                 problem = "Tokia užduotis jau yra"
                 return
             }
+            finished = true
+            Drafts.task = nil
             center.toast = TaskToast(text: "Pridėta: \(task.title)", undo: answer["undo_id"].string)
             center.changed()
             dismiss()
@@ -183,6 +230,7 @@ struct TaskDetailSheet: View {
     @State private var newStep = ""
     @State private var cancelling = false
     @State private var reason = ""
+    @State private var leaving = false
 
     private struct Step: Identifiable, Equatable {
         let id = UUID()
@@ -195,6 +243,7 @@ struct TaskDetailSheet: View {
     private static let energies = [("", "–"), ("low", "Maža"), ("medium", "Vidutinė"), ("high", "Didelė")]
 
     private var closed: Bool { loaded["closed_at"].string != nil }
+    private var dirty: Bool { !loaded.isNull && !closed && (!changes().isEmpty || !newStep.trimmingCharacters(in: .whitespaces).isEmpty) }
 
     var body: some View {
         NavigationStack {
@@ -212,20 +261,23 @@ struct TaskDetailSheet: View {
             .navigationTitle("Užduotis")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Uždaryti") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Uždaryti") {
+                        if dirty { leaving = true } else { dismiss() }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Išsaugoti") { Task { await save() } }
                         .disabled(busy || loaded.isNull || closed || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .task { await load() }
+            .interactiveDismissDisabled(dirty)
+            .askToDiscard($leaving, discard: { dismiss() })
             .alert("Kodėl atšaukiama?", isPresented: $cancelling) {
                 TextField("Priežastis", text: $reason)
                 Button("Atšaukti užduotį", role: .destructive) {
-                    Task {
-                        await center.patch(id, ["status": "cancelled", "reason": reason.isEmpty ? "nebereikia" : reason], text: "Užduotis atšaukta", hide: true, model: model)
-                        dismiss()
-                    }
+                    Task { await cancel() }
                 }
                 Button("Palikti", role: .cancel) {}
             }
@@ -234,7 +286,7 @@ struct TaskDetailSheet: View {
 
     @ViewBuilder private var fields: some View {
         Section {
-            TextField("Pavadinimas", text: $title, axis: .vertical).font(.headline).lineLimit(1...4)
+            TextField("Pavadinimas", text: $title, axis: .vertical).font(.headline).lineLimit(1...4).disabled(closed)
             if closed {
                 LabeledContent("Būsena", value: loaded["status"].string == "cancelled" ? "Atšaukta" : "Atlikta")
             } else {
@@ -262,6 +314,7 @@ struct TaskDetailSheet: View {
             }
         }
         .environment(\.locale, Locale(identifier: "lt_LT"))
+        .disabled(closed)
         Section("Kas") {
             Picker("Sritis", selection: $area) {
                 Text("Be srities").tag("")
@@ -287,6 +340,7 @@ struct TaskDetailSheet: View {
             }
             if let project = loaded["project"].string { LabeledContent("Projektas", value: project) }
         }
+        .disabled(closed)
         Section("Žingsniai") {
             ForEach($steps) { $step in
                 HStack {
@@ -302,14 +356,11 @@ struct TaskDetailSheet: View {
             .onDelete { steps.remove(atOffsets: $0) }
             .onMove { steps.move(fromOffsets: $0, toOffset: $1) }
             TextField("Naujas žingsnis", text: $newStep)
-                .onSubmit {
-                    let text = newStep.trimmingCharacters(in: .whitespaces)
-                    if !text.isEmpty && steps.count < 50 { steps.append(Step(text: text, done: false)) }
-                    newStep = ""
-                }
+                .onSubmit(addStep)
         }
+        .disabled(closed)
         Section("Pastabos") {
-            TextField("Pastabos", text: $notes, axis: .vertical).lineLimit(3...12)
+            TextField("Pastabos", text: $notes, axis: .vertical).lineLimit(3...12).disabled(closed)
             if let link = loaded["url"].string, let url = URL(string: link) {
                 Link(destination: url) { Label(url.host() ?? link, systemImage: "link") }
             }
@@ -317,13 +368,11 @@ struct TaskDetailSheet: View {
         if !closed {
             Section {
                 Button {
-                    Task {
-                        if let item = TaskItem(loaded) { await center.complete(item, model: model) }
-                        dismiss()
-                    }
+                    Task { await finish() }
                 } label: {
                     Label("Atlikta", systemImage: "checkmark.circle.fill")
                 }
+                .disabled(busy)
                 Button(role: .destructive) {
                     cancelling = true
                 } label: {
@@ -369,14 +418,21 @@ struct TaskDetailSheet: View {
         await list
     }
 
+    private func addStep() {
+        let text = newStep.trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty && steps.count < 50 { steps.append(Step(text: text, done: false)) }
+        newStep = ""
+    }
+
     /// Only what was changed goes to the server.
-    private func save() async {
+    private func changes() -> [String: Any] {
         let was = loaded
         var fields: [String: Any] = [:]
         func put(_ key: String, _ now: String, _ before: String?) {
             if now != (before ?? "") { fields[key] = now.isEmpty ? NSNull() : now }
         }
-        put("title", String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)), was["title"].string)
+        let name = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        if title != was["title"].string && !name.isEmpty { fields["title"] = name }
         if status != was["status"].string { fields["status"] = status }
         put("waiting_on", status == "waiting" ? waitingOn : (was["waiting_on"].string ?? ""), was["waiting_on"].string)
         if focus != was["in_focus"].bool { fields["focus"] = focus }
@@ -392,21 +448,61 @@ struct TaskDetailSheet: View {
         put("repeat", repeatRule, was["repeat"].string)
         put("notes", notes, was["notes"].string)
         let list = steps.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-        let before = was["checklist"].array.map { [$0["text"].string ?? "", $0["done"].bool ? "1" : "0"] }
+        let before = was["checklist"].array.filter { $0["text"].string != nil }.map { [$0["text"].string ?? "", $0["done"].bool ? "1" : "0"] }
         if list.map({ [$0.text, $0.done ? "1" : "0"] }) != before {
             fields["checklist"] = list.map { ["text": $0.text, "done": $0.done] as [String: Any] }
         }
-        guard !fields.isEmpty else { dismiss(); return }
+        return fields
+    }
+
+    private func save() async {
+        if await store() { dismiss() }
+    }
+
+    /// Sends the changes; false when they did not get through.
+    private func store() async -> Bool {
+        addStep()
+        let fields = changes()
+        guard !fields.isEmpty else { return true }
+        guard let api = model.api, !busy else { return false }
         busy = true
         defer { busy = false }
-        guard let api = model.api else { return }
         do {
             let answer = try await api.send("PATCH", "/api/tasks/\(id)", body: fields)
             center.toast = TaskToast(text: "Išsaugota: \(title)", undo: answer["undo_id"].string)
             center.changed()
-            dismiss()
+            return true
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
+            return false
+        }
+    }
+
+    /// What was typed goes first, then the tick.
+    private func finish() async {
+        guard let item = TaskItem(loaded), await store() else { return }
+        busy = true
+        defer { busy = false }
+        leave(await center.complete(item, model: model))
+    }
+
+    private func cancel() async {
+        addStep()
+        var fields = changes()
+        // A closed task cannot be one of the main ones.
+        if focus { fields["focus"] = nil }
+        fields["status"] = "cancelled"
+        fields["reason"] = reason.isEmpty ? "nebereikia" : reason
+        leave(await center.patch(id, fields, text: "Užduotis atšaukta", hide: true, model: model))
+    }
+
+    /// The card closes when the change got through; otherwise it stays with what was typed and says why.
+    private func leave(_ done: Bool) {
+        if done {
+            dismiss()
+        } else {
+            problem = center.problem
+            center.problem = nil
         }
     }
 }

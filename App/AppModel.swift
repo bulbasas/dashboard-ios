@@ -33,23 +33,37 @@ final class AppModel {
     func signIn(server: String, password: String) async throws {
         guard let url = ServerAddress.url(from: server) else { throw APIError.badAddress }
         let token = try await API.signIn(base: url, password: password)
-        Keychain.set(token, for: Self.tokenKey)
-        UserDefaults.standard.set(url.absoluteString, forKey: Self.serverKey)
-        api = API(base: url, token: token)
+        enter(url, token: token)
     }
 
     /// Sign-in with the Google account the server lets in. False: the person closed the sheet.
     func signInWithGoogle(server: String) async throws -> Bool {
         guard let url = ServerAddress.url(from: server) else { throw APIError.badAddress }
         guard let token = try await GoogleSignIn.signIn(base: url) else { return false }
+        enter(url, token: token)
+        return true
+    }
+
+    private func enter(_ url: URL, token: String) {
+        // Drafts stay with the server they were typed for.
+        if UserDefaults.standard.string(forKey: Self.serverKey) != url.absoluteString { DiskCache.drafts.clear() }
         Keychain.set(token, for: Self.tokenKey)
         UserDefaults.standard.set(url.absoluteString, forKey: Self.serverKey)
         api = API(base: url, token: token)
-        return true
+    }
+
+    /// The server no longer knows the token. What was typed and not sent waits for the next sign-in.
+    func expire() {
+        leave()
     }
 
     /// Forgets the token and everything saved from the server. The address stays for the next sign-in.
     func signOut() {
+        DiskCache.drafts.clear()
+        leave()
+    }
+
+    private func leave() {
         Keychain.delete(Self.tokenKey)
         DiskCache.answers.clear()
         DiskCache.images.clear()

@@ -1,4 +1,5 @@
 import CryptoKit
+import DashKit
 import Foundation
 import Security
 import UIKit
@@ -35,13 +36,27 @@ enum Keychain {
 struct DiskCache: Sendable {
     static let answers = DiskCache(name: "answers")
     static let images = DiskCache(name: "images")
+    /// Not a copy of anything: the system must not clear it when the space runs out.
+    static let drafts = DiskCache(name: "drafts", lasting: true)
 
     private let folder: URL
+    private let lasting: Bool
 
-    private init(name: String) {
-        let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    private init(name: String, lasting: Bool = false) {
+        let root = FileManager.default.urls(for: lasting ? .applicationSupportDirectory : .cachesDirectory, in: .userDomainMask)[0]
         folder = root.appendingPathComponent(name, isDirectory: true)
+        self.lasting = lasting
+        makeFolder()
+    }
+
+    private func makeFolder() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard lasting else { return }
+        // Caches never go into a backup; what lies here must not either.
+        var url = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 
     private func file(_ key: String) -> URL {
@@ -60,9 +75,38 @@ struct DiskCache: Sendable {
         return (data, saved)
     }
 
+    func remove(_ key: String) {
+        try? FileManager.default.removeItem(at: file(key))
+    }
+
     func clear() {
         try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        makeFolder()
+    }
+}
+
+/// What was typed and not sent yet: it outlives a restart of the app and an expired sign-in, not a sign-out.
+enum Drafts {
+    static var diary: [DiaryDraft] {
+        get { load("diary") ?? [] }
+        set { save(newValue.isEmpty ? nil : newValue, "diary") }
+    }
+
+    static var task: TaskDraft? {
+        get { load("task") }
+        set { save(newValue, "task") }
+    }
+
+    private static func load<T: Decodable>(_ key: String) -> T? {
+        DiskCache.drafts.load(key).flatMap { try? JSONDecoder().decode(T.self, from: $0.data) }
+    }
+
+    private static func save<T: Encodable>(_ value: T?, _ key: String) {
+        if let value, let data = try? JSONEncoder().encode(value) {
+            DiskCache.drafts.save(data, for: key)
+        } else {
+            DiskCache.drafts.remove(key)
+        }
     }
 }
 

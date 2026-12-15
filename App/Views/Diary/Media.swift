@@ -19,6 +19,16 @@ enum MediaRef: Identifiable, Hashable {
         }
     }
 
+    /// Back from `id`, for the pictures an entry can hold.
+    init?(id: String) {
+        let name = String(id.dropFirst(2))
+        switch id.prefix(2) {
+        case "m:": self = .saved(name)
+        case "p:": self = .phone(name)
+        default: return nil
+        }
+    }
+
     var path: String {
         switch self {
         case .saved(let id): return "/api/diary/media/\(id)"

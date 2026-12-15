@@ -18,6 +18,14 @@ struct DiaryScreen: View {
     @State private var page: Page?
     /// The editor that just closed has saved its entry.
     @State private var stored = false
+    @State private var drafts: [DiaryDraft] = []
+    @State private var removed: Removed?
+
+    /// An entry that has just gone to the bin.
+    private struct Removed: Equatable {
+        let id: Int
+        let stamp = Date()
+    }
 
     private enum Page: Hashable {
         case calendar, days, timeline, gallery, stats, trash
@@ -31,7 +39,10 @@ struct DiaryScreen: View {
     var body: some View {
         NavigationStack {
             screen
-                .onAppear { follow(back: true) }
+                .onAppear {
+                    drafts = Drafts.diary
+                    follow(back: true)
+                }
                 .onDisappear { shown.leave() }
                 .onChange(of: scene) { _, now in
                     if now == .active { follow(back: true) }
@@ -40,10 +51,10 @@ struct DiaryScreen: View {
                 // Midnight, or another time zone.
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in follow() }
                 .sheet(item: $editor, onDismiss: closed) { seed in
-                    EntryEditor(seed: seed) {
+                    EntryEditor(seed: seed, saved: {
                         stored = true
                         await load()
-                    }
+                    }, deleted: { removed = Removed(id: $0) })
                 }
                 .fullScreenCover(item: $viewer) { MediaViewer(seed: $0) }
                 .alert("Nepavyko", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
@@ -52,6 +63,20 @@ struct DiaryScreen: View {
                     Text(problem ?? "")
                 }
         }
+        .safeAreaInset(edge: .bottom) { wayBack }
+        .animation(.snappy, value: removed)
+    }
+
+    @ViewBuilder private var wayBack: some View {
+        if let entry = removed {
+            NoticeBar(text: "Ištrinta", symbol: "trash.fill", tint: .secondary, action: "Atkurti") {
+                Task { await restore(entry.id) }
+            }
+            .task(id: entry) {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { removed = nil }
+            }
+        }
     }
 
     private var screen: some View {
@@ -59,6 +84,7 @@ struct DiaryScreen: View {
             VStack(spacing: 12) {
                 week
                 Freshness(resource: answer)
+                unfinished
                 if !json.isNull {
                     summary
                     mood
@@ -133,6 +159,7 @@ struct DiaryScreen: View {
 
     /// A saved entry stays in sight; after one that was given up the page may go on to today.
     private func closed() {
+        drafts = Drafts.diary
         if !stored { follow() }
         stored = false
     }
@@ -291,9 +318,35 @@ struct DiaryScreen: View {
         guard let api = model.api, let id = entry["id"].int else { return }
         do {
             try await api.call("DELETE", "/api/diary/entries/\(id)")
+            removed = Removed(id: id)
             await load()
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko ištrinti"
+        }
+    }
+
+    private func restore(_ id: Int) async {
+        guard let api = model.api else { return }
+        removed = nil
+        do {
+            try await api.call("POST", "/api/diary/entries/\(id)/restore")
+            await load()
+        } catch {
+            problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko atkurti"
+        }
+    }
+
+    /// New entries that were begun and not saved, whatever day the screen shows.
+    @ViewBuilder private var unfinished: some View {
+        ForEach(drafts, id: \.day) { draft in
+            Button {
+                editor = EditorSeed(day: draft.day)
+            } label: {
+                Card(title: "Juodraštis · " + TaskItem.short(draft.day), symbol: "pencil", tint: Theme.amber) {
+                    Text([draft.title, draft.text].first { !$0.isEmpty } ?? "Neišsaugotas įrašas").lineLimit(2).multilineTextAlignment(.leading)
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 

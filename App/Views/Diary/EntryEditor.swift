@@ -19,6 +19,8 @@ struct EntryEditor: View {
     @Environment(\.scenePhase) private var scene
     let seed: EditorSeed
     let saved: () async -> Void
+    /// Told which entry went to the bin, for the way back.
+    var deleted: (Int) -> Void = { _ in }
 
     @State private var title = ""
     @State private var text = ""
@@ -39,8 +41,40 @@ struct EntryEditor: View {
     /// The same for every try, so a repeat after a lost answer makes no second entry.
     @State private var clientID = UUID().uuidString.lowercased()
     @FocusState private var typing: Bool
+    /// What the editor opened with, to see what was changed. A draft brought back counts as a change.
+    @State private var start: DiaryDraft?
+    @State private var leaving = false
+    /// Saved or thrown away: there is no draft to keep any more.
+    @State private var finished = false
 
     private var entryID: Int? { seed.entry["id"].int }
+
+    /// Everything on the form as it is now.
+    private var draft: DiaryDraft {
+        var draft = DiaryDraft(day: seed.day, clientID: clientID)
+        draft.title = title
+        draft.text = text
+        draft.time = hasTime ? clock : nil
+        draft.rating = rating
+        draft.tags = tags
+        draft.people = people
+        draft.place = place
+        draft.media = media.map(\.id)
+        draft.links = links.map { DiaryDraft.Link(key: $0.key, title: $0.title) }
+        return draft
+    }
+
+    private var dirty: Bool {
+        guard let start else { return false }
+        if uploading > 0 { return true }
+        let now = draft
+        return now != start && (entryID != nil || !now.isEmpty)
+    }
+
+    private var clock: String {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
 
     private var empty: Bool {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.trimmingCharacters(in: .whitespaces).isEmpty && media.isEmpty
@@ -106,6 +140,7 @@ struct EntryEditor: View {
                 if entryID != nil {
                     Section {
                         Button("Grąžinti ankstesnę versiją", systemImage: "arrow.uturn.backward") { Task { await act("POST", "undo") } }
+                            .disabled(dirty)
                         Button("Ištrinti įrašą", systemImage: "trash", role: .destructive) { Task { await act("DELETE", nil) } }
                     }
                 }
@@ -113,7 +148,11 @@ struct EntryEditor: View {
             .navigationTitle(entryID == nil ? (seed.day == Day.today() ? "Naujas įrašas" : seed.day) : "Įrašas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Atšaukti") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Atšaukti") {
+                        if dirty { leaving = true } else { dismiss() }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Išsaugoti") { Task { await save() } }.disabled(busy || uploading > 0 || empty)
                 }
@@ -125,13 +164,38 @@ struct EntryEditor: View {
                 Task { await upload(items) }
             }
             .fullScreenCover(item: $viewer) { MediaViewer(seed: $0) }
-            .interactiveDismissDisabled(!empty)
+            .interactiveDismissDisabled(dirty)
+            .askToDiscard($leaving, keep: entryID == nil ? later : nil, discard: {
+                finished = true
+                if entryID == nil { Drafts.diary.drop(seed.day) }
+                dismiss()
+            })
+            // The draft goes to the disk when the typing stops, when the app leaves the screen and when the editor closes.
+            .task(id: draft) {
+                try? await Task.sleep(for: .milliseconds(800))
+                if !Task.isCancelled { keep() }
+            }
+            .onChange(of: scene) { _, now in
+                if now != .active { keep() }
+            }
+            .onDisappear(perform: keep)
         }
+    }
+
+    /// Closes and leaves the draft for another time.
+    private func later() {
+        keep()
+        dismiss()
+    }
+
+    private func keep() {
+        guard entryID == nil, !finished, start != nil else { return }
+        if dirty { Drafts.diary.keep(draft) } else { Drafts.diary.drop(seed.day) }
     }
 
     private func fill() {
         let entry = seed.entry
-        guard title.isEmpty, text.isEmpty, media.isEmpty else { return }
+        guard start == nil else { return }
         title = entry["title"].string ?? ""
         text = entry["body"].string ?? ""
         rating = entry["rating"].int ?? 0
@@ -142,15 +206,37 @@ struct EntryEditor: View {
         links = entry["links"].array.compactMap { link in link["key"].string.map { (key: $0, title: link["title"].string ?? $0) } }
             + seed.links.map { (key: $0, title: Self.name(of: $0)) }
         if let clock = entry["local_time"].string {
-            let parts = clock.split(separator: ":").compactMap { Int($0) }
-            if parts.count >= 2, let exact = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) {
-                time = exact
-                hasTime = true
-            }
+            setTime(clock)
         } else if entryID == nil && seed.day == Day.today() {
             hasTime = true
         }
+        start = draft
+        if entryID == nil, let old = Drafts.diary.draft(for: seed.day) { restore(old) }
         typing = entryID == nil
+    }
+
+    private func setTime(_ clock: String) {
+        let parts = clock.split(separator: ":").compactMap { Int($0) }
+        guard parts.count >= 2, let exact = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) else { return }
+        time = exact
+        hasTime = true
+    }
+
+    /// The draft of the day comes back; what is ticked on the screen now joins it.
+    private func restore(_ old: DiaryDraft) {
+        clientID = old.clientID
+        title = old.title
+        text = old.text
+        hasTime = false
+        if let clock = old.time { setTime(clock) }
+        rating = old.rating
+        tags = old.tags
+        people = old.people
+        place = old.place
+        let pictures = old.media.compactMap { MediaRef(id: $0) }
+        media = pictures + media.filter { !pictures.contains($0) }
+        let known = Set(old.links.map(\.key))
+        links = old.links.map { (key: $0.key, title: $0.title) } + links.filter { !known.contains($0.key) }
     }
 
     /// "toggl:2026-12-09" as a word a person reads.
@@ -205,8 +291,7 @@ struct EntryEditor: View {
         }
         put("title", title.trimmingCharacters(in: .whitespaces))
         put("place", place.trimmingCharacters(in: .whitespaces))
-        let clock = Calendar.current.dateComponents([.hour, .minute], from: time)
-        put("time", hasTime ? String(format: "%02d:%02d", clock.hour ?? 0, clock.minute ?? 0) : "")
+        put("time", hasTime ? clock : "")
         if rating > 0 { body["rating"] = rating } else if changing { body["rating"] = NSNull() }
         body["tags"] = Self.names(tags)
         body["people"] = Self.names(people)
@@ -227,8 +312,15 @@ struct EntryEditor: View {
             } else {
                 body["date"] = seed.day
                 body["client_id"] = clientID
-                try await api.send("POST", "/api/diary/entries", body: body)
+                let answer = try await api.send("POST", "/api/diary/entries", body: body)
+                // An earlier try had got through and only its answer was lost: what was typed since goes as a change.
+                if answer["repeated"].bool, let id = answer["entry"]["id"].int {
+                    body["client_id"] = nil
+                    try await api.send("PATCH", "/api/diary/entries/\(id)", body: body)
+                }
+                Drafts.diary.drop(seed.day)
             }
+            finished = true
             await saved()
             dismiss()
         } catch APIError.server(409, _) {
@@ -243,6 +335,7 @@ struct EntryEditor: View {
         guard let api = model.api, let entryID else { return }
         do {
             try await api.call(method, "/api/diary/entries/\(entryID)" + (action.map { "/" + $0 } ?? ""))
+            if method == "DELETE" { deleted(entryID) }
             await saved()
             dismiss()
         } catch {

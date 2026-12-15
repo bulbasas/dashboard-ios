@@ -66,9 +66,10 @@ final class TaskCenter {
         version += 1
     }
 
-    /// Runs a change; `hide` takes the row away before the server answers.
-    func run(_ text: String, hide: Int? = nil, model: AppModel, _ work: (API) async throws -> JSON) async {
-        guard let api = model.api else { return }
+    /// Runs a change; `hide` takes the row away before the server answers. False: it did not get through.
+    @discardableResult
+    func run(_ text: String, hide: Int? = nil, model: AppModel, _ work: (API) async throws -> JSON) async -> Bool {
+        guard let api = model.api else { return false }
         if let hide { withAnimation { _ = hidden.insert(hide) } }
         do {
             let answer = try await work(api)
@@ -77,21 +78,25 @@ final class TaskCenter {
             // The rows come back with the fresh list; until then the hidden one stays hidden.
             try? await Task.sleep(for: .milliseconds(600))
             if let hide { hidden.remove(hide) }
+            return true
         } catch APIError.unauthorized {
-            model.signOut()
+            model.expire()
         } catch {
             if let hide { _ = withAnimation { hidden.remove(hide) } }
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
         }
+        return false
     }
 
-    func complete(_ item: TaskItem, model: AppModel) async {
+    @discardableResult
+    func complete(_ item: TaskItem, model: AppModel) async -> Bool {
         await run("Atlikta: \(item.title)", hide: item.id, model: model) { api in
             try await api.send("POST", "/api/tasks/complete", body: ["ids": [item.id]])
         }
     }
 
-    func patch(_ id: Int, _ fields: [String: Any], text: String, hide: Bool = false, model: AppModel) async {
+    @discardableResult
+    func patch(_ id: Int, _ fields: [String: Any], text: String, hide: Bool = false, model: AppModel) async -> Bool {
         await run(text, hide: hide ? id : nil, model: model) { api in
             try await api.send("PATCH", "/api/tasks/\(id)", body: fields)
         }
@@ -116,21 +121,9 @@ struct TaskToastBar: View {
 
     var body: some View {
         if let toast = center.toast {
-            HStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text(toast.text).font(.subheadline).lineLimit(1)
-                Spacer(minLength: 0)
-                if toast.undo != nil {
-                    Button("Atšaukti") { Task { await center.undo(model: model) } }
-                        .font(.subheadline.weight(.semibold))
-                }
+            NoticeBar(text: toast.text, action: toast.undo == nil ? nil : "Atšaukti") {
+                Task { await center.undo(model: model) }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .glassEffect(.regular, in: .capsule)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: toast) {
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { withAnimation { center.toast = nil } }

@@ -41,7 +41,7 @@ final class Resource {
             DiskCache.answers.save(data, for: wanted)
         } catch is CancellationError {
         } catch APIError.unauthorized {
-            model.signOut()
+            model.expire()
         } catch {
             guard key == wanted else { return }
             problem = (error as? LocalizedError)?.errorDescription ?? "Serveris atsakė nesuprantamai"

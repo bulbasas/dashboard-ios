@@ -83,6 +83,49 @@ final class ShownDayTests: XCTestCase {
     }
 }
 
+final class DraftTests: XCTestCase {
+    private func draft(_ day: String, _ text: String) -> DiaryDraft {
+        var draft = DiaryDraft(day: day, clientID: "id-" + day)
+        draft.text = text
+        return draft
+    }
+
+    func testOneDraftForADay() {
+        var drafts = [DiaryDraft]()
+        drafts.keep(draft("2026-03-08", "Ežeras"))
+        drafts.keep(draft("2026-03-09", "Miškas"))
+        drafts.keep(draft("2026-03-08", "Ežeras ir pirtis"))
+        XCTAssertEqual(drafts.map(\.day), ["2026-03-09", "2026-03-08"])
+        XCTAssertEqual(drafts.draft(for: "2026-03-08")?.text, "Ežeras ir pirtis")
+        XCTAssertNil(drafts.draft(for: "2026-03-07"))
+        drafts.keep(draft("2026-03-09", " \n"))
+        XCTAssertEqual(drafts.map(\.day), ["2026-03-08"])
+        drafts.drop("2026-03-08")
+        XCTAssertTrue(drafts.isEmpty)
+    }
+
+    func testEmptyDraft() {
+        var bare = draft("2026-03-09", "")
+        bare.time = "08:30"
+        bare.links = [.init(key: "food:1", title: "Maistas")]
+        XCTAssertTrue(bare.isEmpty)
+        bare.media = ["m:1"]
+        XCTAssertFalse(bare.isEmpty)
+        XCTAssertTrue(TaskDraft(text: "  ", today: true, area: "home").isEmpty)
+    }
+
+    func testSurvivesTheDisk() throws {
+        var full = draft("2026-03-09", "Miškas")
+        full.time = "08:30"
+        full.rating = 4
+        full.media = ["m:1", "p:a/b.jpg"]
+        full.links = [.init(key: "food:1", title: "Maistas")]
+        XCTAssertEqual(try JSONDecoder().decode([DiaryDraft].self, from: JSONEncoder().encode([full])), [full])
+        let task = TaskDraft(text: "Nupirkti duonos rytoj", today: false, area: nil)
+        XCTAssertEqual(try JSONDecoder().decode(TaskDraft.self, from: JSONEncoder().encode(task)), task)
+    }
+}
+
 final class TextTests: XCTestCase {
     func testNumbers() {
         XCTAssertEqual(Fmt.hours(7.42), "7 h 25 min")
