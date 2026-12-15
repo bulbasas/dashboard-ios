@@ -570,6 +570,8 @@ struct SettingsScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var asking = false
+    /// How many drafts the sign-out would take away.
+    @State private var unsent = 0
     @AppStorage(Look.key) private var look = Look.system
 
     var body: some View {
@@ -602,7 +604,10 @@ struct SettingsScreen: View {
                     Text("Programa pati nuskaito žingsnius, pulsą, HRV, miegą, svorį ir treniruotes ir nusiunčia į serverį tai, ko jame dar nėra. Maisto duomenų neliečia.")
                 }
                 Section {
-                    Button("Atsijungti", role: .destructive) { asking = true }
+                    Button("Atsijungti", role: .destructive) {
+                        unsent = Drafts.count
+                        asking = true
+                    }
                 } footer: {
                     Text("Atsijungus iš šio iPhone ištrinami išsaugoti duomenys. Serveryje niekas nesikeičia.")
                 }
@@ -620,6 +625,8 @@ struct SettingsScreen: View {
                     dismiss()
                     model.signOut()
                 }
+            } message: {
+                if unsent > 0 { Text("Neišsiųstų juodraščių: \(unsent). Atsijungus jie bus ištrinti ir jų atkurti nebus galima.") }
             }
         }
     }

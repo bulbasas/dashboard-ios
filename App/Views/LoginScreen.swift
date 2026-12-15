@@ -6,9 +6,14 @@ struct LoginScreen: View {
     @State private var password = ""
     @State private var busy = false
     @State private var problem: String?
+    /// Drafts of another server that this sign-in would delete.
+    @State private var unsent = 0
+    @State private var asking = false
+    @State private var way = Way.password
     @FocusState private var focus: Field?
 
     private enum Field { case server, password }
+    private enum Way { case password, google }
 
     var body: some View {
         ZStack {
@@ -37,7 +42,7 @@ struct LoginScreen: View {
                         .textContentType(.password)
                         .submitLabel(.go)
                         .focused($focus, equals: .password)
-                        .onSubmit { Task { await signIn() } }
+                        .onSubmit { start(.password) }
                         .padding(.vertical, 14)
                 }
                 .padding(.horizontal, 18)
@@ -49,7 +54,7 @@ struct LoginScreen: View {
                         .multilineTextAlignment(.center)
                 }
                 Button {
-                    Task { await signIn() }
+                    start(.password)
                 } label: {
                     Group {
                         if busy { ProgressView() } else { Text("Prisijungti").fontWeight(.semibold) }
@@ -61,7 +66,7 @@ struct LoginScreen: View {
                 .controlSize(.large)
                 .disabled(busy || server.isEmpty || password.isEmpty)
                 Button {
-                    Task { await google() }
+                    start(.google)
                 } label: {
                     Label("Prisijungti su Google", systemImage: "person.crop.circle.badge.checkmark")
                         .fontWeight(.semibold)
@@ -79,6 +84,29 @@ struct LoginScreen: View {
         .onAppear {
             server = model.lastServer
             focus = server.isEmpty ? .server : .password
+        }
+        .alert("Kitas serveris", isPresented: $asking) {
+            Button("Prisijungti ir ištrinti", role: .destructive) { go() }
+            Button("Atšaukti", role: .cancel) {}
+        } message: {
+            Text("Yra neišsiųstų juodraščių: \(unsent). Jie rašyti kitam serveriui ir prisijungus bus ištrinti.")
+        }
+    }
+
+    /// Asks first when the sign-in would delete what was typed for another server.
+    private func start(_ way: Way) {
+        guard !busy, !server.isEmpty, way == .google || !password.isEmpty else { return }
+        self.way = way
+        unsent = model.draftsLost(at: server)
+        if unsent > 0 { asking = true } else { go() }
+    }
+
+    private func go() {
+        Task {
+            switch way {
+            case .password: await signIn()
+            case .google: await google()
+            }
         }
     }
 

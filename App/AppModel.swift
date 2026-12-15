@@ -27,7 +27,14 @@ final class AppModel {
 
     /// The address typed in last time, to fill the sign-in form.
     var lastServer: String {
-        UserDefaults.standard.string(forKey: Self.serverKey).flatMap { URL(string: $0)?.host() } ?? ""
+        guard let url = UserDefaults.standard.string(forKey: Self.serverKey).flatMap({ URL(string: $0) }), let host = url.host() else { return "" }
+        return url.port.map { "\(host):\($0)" } ?? host
+    }
+
+    /// How many drafts a sign-in to this address would take away: they stay with the server they were typed for.
+    func draftsLost(at server: String) -> Int {
+        guard let url = ServerAddress.url(from: server), UserDefaults.standard.string(forKey: Self.serverKey) != url.absoluteString else { return 0 }
+        return Drafts.count
     }
 
     func signIn(server: String, password: String) async throws {
@@ -45,7 +52,7 @@ final class AppModel {
     }
 
     private func enter(_ url: URL, token: String) {
-        // Drafts stay with the server they were typed for.
+        // Drafts stay with the server they were typed for; the sign-in form has asked about them.
         if UserDefaults.standard.string(forKey: Self.serverKey) != url.absoluteString { DiskCache.drafts.clear() }
         Keychain.set(token, for: Self.tokenKey)
         UserDefaults.standard.set(url.absoluteString, forKey: Self.serverKey)
