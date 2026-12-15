@@ -379,6 +379,15 @@ struct TaskDetailSheet: View {
                     Label("Atšaukti užduotį", systemImage: "xmark.circle")
                 }
             }
+        } else {
+            Section {
+                Button {
+                    Task { await reopen() }
+                } label: {
+                    Label("Grąžinti į darbus", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(busy)
+            }
         }
     }
 
@@ -484,6 +493,13 @@ struct TaskDetailSheet: View {
         busy = true
         defer { busy = false }
         leave(await center.complete(item, model: model))
+    }
+
+    private func reopen() async {
+        guard let item = TaskItem(loaded), !busy else { return }
+        busy = true
+        defer { busy = false }
+        leave(await center.reopen(item, model: model))
     }
 
     private func cancel() async {

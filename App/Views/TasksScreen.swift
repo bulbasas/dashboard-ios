@@ -108,7 +108,8 @@ struct DayBoard: View {
     private var closedToday: [TaskItem] {
         let today = Day.today()
         return done.json["items"].array.compactMap(TaskItem.init).filter { item in
-            item.json["closed_at"].string.flatMap(Stamp.date).map { Day.string($0) == today } ?? false
+            guard !center.hidden.contains(item.id), let closed = item.json["closed_at"].string.flatMap(Stamp.date) else { return false }
+            return Day.string(closed) == today
         }
     }
 

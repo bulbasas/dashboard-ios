@@ -102,6 +102,20 @@ final class TaskCenter {
         }
     }
 
+    /// A closed task goes back to work. The next one of a repeating task, if it is already there, stays.
+    @discardableResult
+    func reopen(_ item: TaskItem, model: AppModel) async -> Bool {
+        await run("Grąžinta: \(item.title)", hide: item.id, model: model) { api in
+            let path = "/api/tasks/\(item.id)"
+            do {
+                return try await api.send("PATCH", path, body: ["status": "todo"])
+            } catch APIError.server(409, _) where item.inFocus {
+                // Others took its place among the main ones of today: it comes back as an ordinary one.
+                return try await api.send("PATCH", path, body: ["status": "todo", "focus": false])
+            }
+        }
+    }
+
     func undo(model: AppModel) async {
         guard let api = model.api, let id = toast?.undo else { return }
         toast = nil
@@ -169,44 +183,61 @@ struct TaskRow: View {
     let item: TaskItem
     var showArea = true
     var closed = false
+    /// Tapped a moment ago: the tick turns over before the server answers.
     @State private var ticked = false
 
+    private var done: Bool { closed != ticked }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 4) {
             Button {
-                guard !closed, !ticked else { return }
+                guard !ticked else { return }
                 withAnimation(.snappy) { ticked = true }
                 Task {
                     try? await Task.sleep(for: .milliseconds(350))
-                    await center.complete(item, model: model)
+                    if closed {
+                        await center.reopen(item, model: model)
+                    } else {
+                        await center.complete(item, model: model)
+                    }
                     ticked = false
                 }
             } label: {
-                Image(systemName: closed || ticked ? "checkmark.circle.fill" : item.status == "doing" ? "circle.dotted.circle" : "circle")
+                // A finger needs 44 points; the text beside it is moved down to the middle of the circle.
+                Image(systemName: done ? "checkmark.circle.fill" : item.status == "doing" ? "circle.dotted.circle" : "circle")
                     .font(.title2)
-                    .foregroundStyle(closed || ticked ? Color.green : tint)
+                    .foregroundStyle(done ? Color.green : tint)
                     .contentTransition(.symbolEffect(.replace))
                     .symbolEffect(.bounce, value: ticked)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .sensoryFeedback(.success, trigger: ticked) { _, now in now }
-            .accessibilityLabel("Atlikta: \(item.title)")
+            .accessibilityLabel(closed ? "Grąžinti: \(item.title)" : "Atlikta: \(item.title)")
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title)
-                    .strikethrough(closed || ticked)
-                    .foregroundStyle(closed || ticked ? .secondary : .primary)
+                    .strikethrough(done)
+                    .foregroundStyle(done ? .secondary : .primary)
                 let details = item.details(area: showArea)
                 if !details.isEmpty {
                     Text(details).font(.footnote).foregroundStyle(item.overdue ? Color.red : Color.secondary)
                 }
             }
+            .padding(.top, 11)
             Spacer(minLength: 0)
-            if item.inFocus { Image(systemName: "star.fill").font(.footnote).foregroundStyle(Theme.amber).accessibilityLabel("Svarbiausia") }
+            if item.inFocus {
+                Image(systemName: "star.fill").font(.footnote).foregroundStyle(Theme.amber).accessibilityLabel("Svarbiausia").padding(.top, 14)
+            }
         }
+        // The circle brings its own margins.
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 8, trailing: 16))
         .contentShape(Rectangle())
         .onTapGesture { center.opened = item.id }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if !closed {
+            if closed {
+                Button("Grąžinti", systemImage: "arrow.uturn.backward") { Task { await center.reopen(item, model: model) } }.tint(.orange)
+            } else {
                 Button("Atlikta", systemImage: "checkmark") { Task { await center.complete(item, model: model) } }.tint(.green)
             }
         }
@@ -223,7 +254,10 @@ struct TaskRow: View {
             }
         }
         .contextMenu {
-            if !closed {
+            if closed {
+                Button("Grąžinti į darbus", systemImage: "arrow.uturn.backward") { Task { await center.reopen(item, model: model) } }
+                Button("Atidaryti", systemImage: "doc.text") { center.opened = item.id }
+            } else {
                 Button("Daroma dabar", systemImage: "play.circle") { move(["status": "doing"], "Daroma") }
                 Button("Kada nors", systemImage: "moon.zzz") { move(["status": "someday"], "Atidėta kada nors", hide: true) }
                 Menu("Prioritetas") {
