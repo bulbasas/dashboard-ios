@@ -97,6 +97,13 @@ enum Drafts {
         set { save(newValue, "task") }
     }
 
+    static var edits: [TaskEdit] {
+        get { load("edits") ?? [] }
+        set { save(newValue.isEmpty ? nil : newValue, "edits") }
+    }
+
+    static var count: Int { diary.count + edits.count + (task == nil ? 0 : 1) }
+
     private static func load<T: Decodable>(_ key: String) -> T? {
         DiskCache.drafts.load(key).flatMap { try? JSONDecoder().decode(T.self, from: $0.data) }
     }

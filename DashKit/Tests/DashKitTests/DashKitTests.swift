@@ -74,6 +74,26 @@ final class ShownDayTests: XCTestCase {
         XCTAssertEqual(shown.day, "2026-03-11")
     }
 
+    func testWhatHoldsTheDay() {
+        var shown = ShownDay(today: "2026-03-09", now: evening)
+        let morning = evening.addingTimeInterval(8 * 3600)
+        shown.follow(today: "2026-03-10", now: morning, returning: true, writing: true, ticked: false)
+        XCTAssertEqual(shown.day, "2026-03-09")
+        shown.follow(today: "2026-03-10", now: evening.addingTimeInterval(60), returning: true, writing: false, ticked: true)
+        XCTAssertEqual(shown.day, "2026-03-09")
+        shown.follow(today: "2026-03-10", now: morning, returning: false, writing: false, ticked: true)
+        XCTAssertEqual(shown.day, "2026-03-09")
+        shown.follow(today: "2026-03-10", now: morning, returning: true, writing: false, ticked: true)
+        XCTAssertEqual(shown.day, "2026-03-10")
+    }
+
+    func testNextEntryAfterASavedOneGoesToToday() {
+        var shown = ShownDay(today: "2026-03-09", now: evening)
+        // Saved with ticked pictures after midnight; the ticks are gone, the next entry is begun.
+        shown.follow(today: "2026-03-10", now: evening, returning: false, writing: false, ticked: false)
+        XCTAssertEqual(shown.day, "2026-03-10")
+    }
+
     func testYesterdayChosenAfterMidnightIsNotToday() {
         var shown = ShownDay(today: "2026-03-09", now: evening)
         // The screen has not noticed the midnight yet, and the owner taps the day that just ended.
@@ -100,8 +120,64 @@ final class DraftTests: XCTestCase {
         XCTAssertNil(drafts.draft(for: "2026-03-07"))
         drafts.keep(draft("2026-03-09", " \n"))
         XCTAssertEqual(drafts.map(\.day), ["2026-03-08"])
-        drafts.drop("2026-03-08")
+        drafts.drop(draft("2026-03-08", ""))
         XCTAssertTrue(drafts.isEmpty)
+    }
+
+    func testChangesOfASavedEntryStandApart() {
+        var drafts = [DiaryDraft]()
+        drafts.keep(draft("2026-03-08", "Ežeras"))
+        var change = DiaryDraft(day: "2026-03-08", clientID: "x", entry: 7, stamp: "v1")
+        drafts.keep(change)
+        XCTAssertEqual(drafts.count, 2)
+        XCTAssertEqual(drafts.draft(for: "2026-03-08")?.text, "Ežeras")
+        change.text = "Pirtis"
+        drafts.keep(change)
+        XCTAssertEqual(drafts.draft(entry: 7)?.text, "Pirtis")
+        XCTAssertEqual(drafts.draft(entry: 7)?.stamp, "v1")
+        drafts.drop(draft("2026-03-08", ""))
+        XCTAssertEqual(drafts.map(\.entry), [7])
+        drafts.drop(entry: 7)
+        XCTAssertTrue(drafts.isEmpty)
+    }
+
+    func testDraftStep() {
+        XCTAssertEqual(DraftStep.next(opened: true, finished: false, changed: true), .keep)
+        XCTAssertEqual(DraftStep.next(opened: true, finished: false, changed: false), .drop)
+        XCTAssertEqual(DraftStep.next(opened: true, finished: true, changed: true), .wait)
+        // The question about another version is still open: the old draft must stay.
+        XCTAssertEqual(DraftStep.next(opened: false, finished: false, changed: false), .wait)
+    }
+
+    func testRepeatedEntry() throws {
+        func answer(_ text: String) throws -> EntryAnswer { EntryAnswer(try JSON(data: Data(text.utf8))) }
+        XCTAssertEqual(try answer(#"{"entry":{"id":5}}"#), .saved)
+        XCTAssertEqual(try answer(#"{"repeated":true,"entry":{"id":5,"updated_at":"v1","deleted_at":null}}"#), .change(id: 5, stamp: "v1"))
+        XCTAssertEqual(try answer(#"{"repeated":true,"entry":{"id":5,"updated_at":"v2","deleted_at":"2026-03-09T10:00:00Z"}}"#), .anew)
+    }
+
+    func testHiddenRowsWaitForAFreshList() {
+        var hidden = HiddenRows()
+        hidden.hide(1)
+        // A list asked for before the answer may still have the row.
+        hidden.fresh(9)
+        XCTAssertTrue(hidden.contains(1))
+        hidden.confirm(1, version: 3)
+        hidden.fresh(2)
+        XCTAssertTrue(hidden.contains(1))
+        hidden.fresh(3)
+        XCTAssertFalse(hidden.contains(1))
+        hidden.hide(2)
+        hidden.show(2)
+        XCTAssertFalse(hidden.contains(2))
+    }
+
+    func testChangesOverATask() throws {
+        let task = try JSON(data: Data(#"{"title":"A","due":"2026-03-09","priority":2}"#.utf8))
+        let shown = task.merging(try JSON(data: Data(#"{"title":"B","due":null}"#.utf8)))
+        XCTAssertEqual(shown["title"].string, "B")
+        XCTAssertNil(shown["due"].string)
+        XCTAssertEqual(shown["priority"].int, 2)
     }
 
     func testEmptyDraft() {
@@ -111,7 +187,7 @@ final class DraftTests: XCTestCase {
         XCTAssertTrue(bare.isEmpty)
         bare.media = ["m:1"]
         XCTAssertFalse(bare.isEmpty)
-        XCTAssertTrue(TaskDraft(text: "  ", today: true, area: "home").isEmpty)
+        XCTAssertTrue(TaskDraft(text: "  ", today: true, area: "home", day: "2026-03-09").isEmpty)
     }
 
     func testSurvivesTheDisk() throws {
@@ -121,7 +197,7 @@ final class DraftTests: XCTestCase {
         full.media = ["m:1", "p:a/b.jpg"]
         full.links = [.init(key: "food:1", title: "Maistas")]
         XCTAssertEqual(try JSONDecoder().decode([DiaryDraft].self, from: JSONEncoder().encode([full])), [full])
-        let task = TaskDraft(text: "Nupirkti duonos rytoj", today: false, area: nil)
+        let task = TaskDraft(text: "Nupirkti duonos rytoj", today: false, area: nil, day: "2026-03-09")
         XCTAssertEqual(try JSONDecoder().decode(TaskDraft.self, from: JSONEncoder().encode(task)), task)
     }
 }

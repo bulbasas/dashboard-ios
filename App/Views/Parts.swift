@@ -206,13 +206,13 @@ struct ScoreRing: View {
 
 extension View {
     /// The question before typed text is thrown away; `keep` is there when it can wait as a draft.
-    func askToDiscard(_ asking: Binding<Bool>, keep: (@MainActor () -> Void)? = nil, discard: @escaping @MainActor () -> Void) -> some View {
+    func askToDiscard(_ asking: Binding<Bool>, message: String = "Tai, kas parašyta, dar neišsaugota.", keep: (@MainActor () -> Void)? = nil, discard: @escaping @MainActor () -> Void) -> some View {
         alert("Išmesti pakeitimus?", isPresented: asking) {
             Button("Išmesti", role: .destructive, action: discard)
             if let keep { Button("Palikti juodraštį", action: keep) }
             Button("Tęsti", role: .cancel) {}
         } message: {
-            Text("Tai, kas parašyta, dar neišsaugota.")
+            Text(message)
         }
     }
 

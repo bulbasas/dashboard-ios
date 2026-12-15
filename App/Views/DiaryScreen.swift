@@ -16,8 +16,8 @@ struct DiaryScreen: View {
     @State private var allPhotos = false
     @State private var problem: String?
     @State private var page: Page?
-    /// The editor that just closed has saved its entry.
-    @State private var stored = false
+    /// What the editor did, until it has closed.
+    @State private var ending: EditorEnd?
     @State private var drafts: [DiaryDraft] = []
     @State private var removed: Removed?
 
@@ -38,23 +38,9 @@ struct DiaryScreen: View {
 
     var body: some View {
         NavigationStack {
-            screen
-                .onAppear {
-                    drafts = Drafts.diary
-                    follow(back: true)
-                }
-                .onDisappear { shown.leave() }
-                .onChange(of: scene) { _, now in
-                    if now == .active { follow(back: true) }
-                    if now == .background { shown.leave() }
-                }
-                // Midnight, or another time zone.
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in follow() }
+            following
                 .sheet(item: $editor, onDismiss: closed) { seed in
-                    EntryEditor(seed: seed, saved: {
-                        stored = true
-                        await load()
-                    }, deleted: { removed = Removed(id: $0) })
+                    EntryEditor(seed: seed, ended: { ending = $0 })
                 }
                 .fullScreenCover(item: $viewer) { MediaViewer(seed: $0) }
                 .alert("Nepavyko", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
@@ -79,7 +65,36 @@ struct DiaryScreen: View {
         }
     }
 
+    /// The screen with its eye on the clock.
+    private var following: some View {
+        screen
+            .onAppear {
+                drafts = Drafts.diary
+                follow(back: true)
+            }
+            .onDisappear { shown.leave() }
+            .onChange(of: scene) { _, now in
+                // The screen lives on behind the other tabs: only the diary in sight counts as seen.
+                guard model.tab == .diary else { return }
+                if now == .active { follow(back: true) }
+                if now == .background { shown.leave() }
+            }
+            // Midnight, or another time zone.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in follow() }
+    }
+
     private var screen: some View {
+        content
+            .page()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { buttons }
+            .refreshable { await load() }
+            .task(id: day) { await open() }
+            .navigationDestination(item: $page) { destination($0) }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(spacing: 12) {
                 week
@@ -98,49 +113,53 @@ struct DiaryScreen: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
-        .page()
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Kalendorius", systemImage: "calendar") { page = .calendar }
-            }
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Dienos kaip galerija", systemImage: "photo.stack") { page = .days }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu("Daugiau", systemImage: "ellipsis.circle") {
-                    Button("Visi įrašai ir paieška", systemImage: "magnifyingglass") { page = .timeline }
-                    Button("Įrašų nuotraukos", systemImage: "photo.on.rectangle.angled") { page = .gallery }
-                    Button("Statistika", systemImage: "chart.bar") { page = .stats }
-                    Button("Šiukšlinė", systemImage: "trash") { page = .trash }
-                }
-                Button("Naujas įrašas", systemImage: "square.and.pencil") { write() }
-            }
+    }
+
+    @ToolbarContentBuilder private var buttons: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Kalendorius", systemImage: "calendar") { page = .calendar }
         }
-        .refreshable { await load() }
-        .task(id: day) {
-            chosen = []
-            picked = []
-            choosing = false
-            allPhotos = false
-            await load()
-            // Weather and the sources of today come a little later.
-            if json["refreshing"].bool {
-                try? await Task.sleep(for: .seconds(7))
-                if !Task.isCancelled { await load() }
-            }
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Dienos kaip galerija", systemImage: "photo.stack") { page = .days }
         }
-        .navigationDestination(item: $page) { page in
-            switch page {
-            case .calendar: PhotoCalendarScreen(day: choice)
-            case .days: DaysGalleryScreen(day: choice)
-            case .timeline: TimelineScreen(day: choice)
-            case .trash: TimelineScreen(day: choice, trash: true)
-            case .gallery: GalleryScreen(day: choice)
-            case .stats: DiaryStatsScreen()
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Menu("Daugiau", systemImage: "ellipsis.circle") {
+                Button("Visi įrašai ir paieška", systemImage: "magnifyingglass") { page = .timeline }
+                Button("Įrašų nuotraukos", systemImage: "photo.on.rectangle.angled") { page = .gallery }
+                Button("Statistika", systemImage: "chart.bar") { page = .stats }
+                Button("Šiukšlinė", systemImage: "trash") { page = .trash }
             }
+            Button("Naujas įrašas", systemImage: "square.and.pencil") { write() }
         }
+    }
+
+    @ViewBuilder private func destination(_ page: Page) -> some View {
+        switch page {
+        case .calendar: PhotoCalendarScreen(day: choice)
+        case .days: DaysGalleryScreen(day: choice)
+        case .timeline: TimelineScreen(day: choice)
+        case .trash: TimelineScreen(day: choice, trash: true)
+        case .gallery: GalleryScreen(day: choice)
+        case .stats: DiaryStatsScreen()
+        }
+    }
+
+    /// Another day came on the screen.
+    private func open() async {
+        untick()
+        allPhotos = false
+        await load()
+        // Weather and the sources of today come a little later.
+        if json["refreshing"].bool {
+            try? await Task.sleep(for: .seconds(7))
+            if !Task.isCancelled { await load() }
+        }
+    }
+
+    private func untick() {
+        chosen = []
+        picked = []
+        choosing = false
     }
 
     // MARK: Which day
@@ -151,17 +170,28 @@ struct DiaryScreen: View {
 
     /// Lets the day follow the clock. An open editor and things ticked for an entry hold the page on their day.
     private func follow(back: Bool = false) {
-        guard editor == nil else { return }
-        let ticked = !chosen.isEmpty || !picked.isEmpty
-        if ticked && !(back && shown.isLongAway()) { return }
-        if back { shown.back(today: Day.today()) } else { shown.turn(today: Day.today()) }
+        shown.follow(today: Day.today(), returning: back, writing: editor != nil, ticked: !chosen.isEmpty || !picked.isEmpty)
     }
 
     /// A saved entry stays in sight; after one that was given up the page may go on to today.
     private func closed() {
         drafts = Drafts.diary
-        if !stored { follow() }
-        stored = false
+        let end = ending
+        ending = nil
+        guard let end else {
+            follow()
+            return
+        }
+        switch end {
+        case .created(let date):
+            // What was ticked is in the entry now: it must not hold the day or get into the next one.
+            if date == day { untick() }
+        case .changed:
+            break
+        case .deleted(let id):
+            removed = Removed(id: id)
+        }
+        Task { await load() }
     }
 
     private var title: String {
@@ -302,7 +332,8 @@ struct DiaryScreen: View {
             .buttonStyle(.plain)
         }
         ForEach(Array(list.enumerated()), id: \.offset) { _, entry in
-            EntryCard(entry: entry) { items, index in
+            let unsaved = drafts.contains(where: { $0.entry != nil && $0.entry == entry["id"].int })
+            EntryCard(entry: entry, unsaved: unsaved) { items, index in
                 viewer = ViewerSeed(items: items, start: index)
             }
             .contentShape(Rectangle())
@@ -318,6 +349,8 @@ struct DiaryScreen: View {
         guard let api = model.api, let id = entry["id"].int else { return }
         do {
             try await api.call("DELETE", "/api/diary/entries/\(id)")
+            Drafts.diary.drop(entry: id)
+            drafts = Drafts.diary
             removed = Removed(id: id)
             await load()
         } catch {
@@ -336,18 +369,40 @@ struct DiaryScreen: View {
         }
     }
 
-    /// New entries that were begun and not saved, whatever day the screen shows.
-    @ViewBuilder private var unfinished: some View {
-        ForEach(drafts, id: \.day) { draft in
+    /// What was begun and not saved, whatever day the screen shows: a new entry opens, changes of a saved one lead to its day.
+    private var unfinished: some View {
+        ForEach(drafts, id: \.clientID) { draft in
             Button {
-                editor = EditorSeed(day: draft.day)
+                resume(draft)
             } label: {
-                Card(title: "Juodraštis · " + TaskItem.short(draft.day), symbol: "pencil", tint: Theme.amber) {
+                Card(title: Self.heading(draft), symbol: "pencil", tint: Theme.amber) {
                     Text([draft.title, draft.text].first { !$0.isEmpty } ?? "Neišsaugotas įrašas").lineLimit(2).multilineTextAlignment(.leading)
                 }
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button("Išmesti juodraštį", systemImage: "trash", role: .destructive) {
+                    Drafts.diary.drop(draft)
+                    drafts = Drafts.diary
+                }
+            }
         }
+    }
+
+    private func resume(_ draft: DiaryDraft) {
+        guard let id = draft.entry else {
+            editor = EditorSeed(day: draft.day)
+            return
+        }
+        if draft.day == day, let entry = json["entries"].array.first(where: { $0["id"].int == id }) {
+            editor = EditorSeed(day: day, entry: entry)
+        } else {
+            show(draft.day)
+        }
+    }
+
+    private static func heading(_ draft: DiaryDraft) -> String {
+        (draft.entry == nil ? "Juodraštis · " : "Neišsaugoti pakeitimai · ") + TaskItem.short(draft.day)
     }
 
     // MARK: The board of the day
@@ -532,6 +587,8 @@ private struct FeedRow: View {
 /// An entry as the day shows it.
 struct EntryCard: View {
     let entry: JSON
+    /// Changes of it wait in a draft.
+    var unsaved = false
     let open: ([MediaRef], Int) -> Void
     @State private var none: Set<String> = []
 
@@ -547,6 +604,9 @@ struct EntryCard: View {
             }
             if let body = entry["body"].string {
                 Text(body)
+            }
+            if unsaved {
+                Label("Yra neišsaugotų pakeitimų", systemImage: "pencil").font(.footnote).foregroundStyle(Theme.amber)
             }
             let media = entry["media"].array.compactMap { $0["id"].string }.map { MediaRef.saved($0) }
             if !media.isEmpty {

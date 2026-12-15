@@ -4,7 +4,36 @@ private func blank(_ text: String) -> Bool {
     text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-/// A new diary entry that was typed and not sent yet.
+/// What to do with the draft of a form at this moment.
+public enum DraftStep: Equatable, Sendable {
+    case keep, drop, wait
+
+    /// `opened`: the form shows what it should, an older draft included. `finished`: saved or thrown away.
+    public static func next(opened: Bool, finished: Bool, changed: Bool) -> DraftStep {
+        if !opened || finished { return .wait }
+        return changed ? .keep : .drop
+    }
+}
+
+/// What the server said to a new entry.
+public enum EntryAnswer: Equatable, Sendable {
+    case saved
+    /// An earlier try had got through and only its answer was lost: what was typed since goes as a change of that entry.
+    case change(id: Int, stamp: String?)
+    /// The entry of the earlier try is in the bin by now: this one needs a number of its own.
+    case anew
+
+    public init(_ answer: JSON) {
+        let entry = answer["entry"]
+        guard answer["repeated"].bool, let id = entry["id"].int else {
+            self = .saved
+            return
+        }
+        self = entry["deleted_at"].string == nil ? .change(id: id, stamp: entry["updated_at"].string) : .anew
+    }
+}
+
+/// A diary entry that was typed and not sent yet: a new one, or the changes of a saved one.
 public struct DiaryDraft: Codable, Equatable, Sendable {
     public struct Link: Codable, Equatable, Sendable {
         public var key: String
@@ -20,6 +49,9 @@ public struct DiaryDraft: Codable, Equatable, Sendable {
     public var day: String
     /// The same for every try, also after a restart, so a lost answer makes no second entry.
     public var clientID: String
+    /// The saved entry this is a change of, and its version when the change was begun; none for a new entry.
+    public var entry: Int?
+    public var stamp: String?
     public var title = ""
     public var text = ""
     /// "08:30", or none.
@@ -32,9 +64,11 @@ public struct DiaryDraft: Codable, Equatable, Sendable {
     public var media: [String] = []
     public var links: [Link] = []
 
-    public init(day: String, clientID: String) {
+    public init(day: String, clientID: String, entry: Int? = nil, stamp: String? = nil) {
         self.day = day
         self.clientID = clientID
+        self.entry = entry
+        self.stamp = stamp
     }
 
     /// Nothing worth keeping; the time and the ticked things of the day do not count.
@@ -43,21 +77,78 @@ public struct DiaryDraft: Codable, Equatable, Sendable {
     }
 }
 
-/// One draft for a day, the newest day first.
+/// One draft of a new entry for a day and one for every saved entry, the newest day first.
 extension Array where Element == DiaryDraft {
     public func draft(for day: String) -> DiaryDraft? {
-        first { $0.day == day }
+        first { $0.entry == nil && $0.day == day }
     }
 
-    /// Puts the draft in the place of the older one of the same day; an empty one only takes the older away.
+    public func draft(entry id: Int) -> DiaryDraft? {
+        first { $0.entry == id }
+    }
+
+    /// Puts the draft in the place of the older one; an empty new entry only takes the older away.
     public mutating func keep(_ draft: DiaryDraft) {
-        drop(draft.day)
-        if !draft.isEmpty { append(draft) }
+        drop(draft)
+        if draft.entry != nil || !draft.isEmpty { append(draft) }
         sort { $0.day > $1.day }
     }
 
-    public mutating func drop(_ day: String) {
-        removeAll { $0.day == day }
+    /// Takes away the draft that stands in the place of this one.
+    public mutating func drop(_ draft: DiaryDraft) {
+        if let id = draft.entry { drop(entry: id) } else { removeAll { $0.entry == nil && $0.day == draft.day } }
+    }
+
+    public mutating func drop(entry id: Int) {
+        removeAll { $0.entry == id }
+    }
+}
+
+/// The changes of a saved task that were not sent yet, as the fields the server takes.
+public struct TaskEdit: Codable, Equatable, Sendable {
+    public var id: Int
+    /// The version of the task when the change was begun.
+    public var stamp: String?
+    public var changes: Data
+
+    public init(id: Int, stamp: String?, changes: Data) {
+        self.id = id
+        self.stamp = stamp
+        self.changes = changes
+    }
+}
+
+/// The rows a list hides because of a change made on the phone, until the list comes without them.
+public struct HiddenRows: Equatable, Sendable {
+    /// The version of the data that has the change; none while the server has not answered.
+    private var marks: [Int: Int?] = [:]
+
+    public init() {}
+
+    public func contains(_ id: Int) -> Bool {
+        marks.keys.contains(id)
+    }
+
+    public mutating func hide(_ id: Int) {
+        marks.updateValue(nil, forKey: id)
+    }
+
+    /// The server took the change.
+    public mutating func confirm(_ id: Int, version: Int) {
+        marks.updateValue(version, forKey: id)
+    }
+
+    /// The change did not get through.
+    public mutating func show(_ id: Int) {
+        marks.removeValue(forKey: id)
+    }
+
+    /// A list that was asked for at this version has come.
+    public mutating func fresh(_ version: Int) {
+        marks = marks.filter { row in
+            guard let since = row.value else { return true }
+            return since > version
+        }
     }
 }
 
@@ -66,11 +157,14 @@ public struct TaskDraft: Codable, Equatable, Sendable {
     public var text: String
     public var today: Bool
     public var area: String?
+    /// The day it was begun: "tomorrow" in the text counts from it.
+    public var day: String
 
-    public init(text: String, today: Bool, area: String?) {
+    public init(text: String, today: Bool, area: String?, day: String) {
         self.text = text
         self.today = today
         self.area = area
+        self.day = day
     }
 
     public var isEmpty: Bool { blank(text) }

@@ -31,6 +31,8 @@ struct QuickAddSheet: View {
     @State private var leaving = false
     /// Saved or thrown away: there is no draft to keep any more.
     @State private var finished = false
+    /// The day the words are counted from: "tomorrow" in an old draft means the day after it was written.
+    @State private var begun = Day.today()
     @Environment(\.scenePhase) private var scene
     @FocusState private var typing: Bool
 
@@ -40,46 +42,20 @@ struct QuickAddSheet: View {
     }
 
     private var choices: [AreaChoice] { AreaChoice.list(areas.json) }
-    private var draft: TaskDraft { TaskDraft(text: text, today: today, area: area) }
+    private var draft: TaskDraft { TaskDraft(text: text, today: today, area: area, day: begun) }
     private var dirty: Bool { !draft.isEmpty }
 
     private var parsed: QuickTask {
-        var task = QuickParse.parse(text, areas: choices.map(\.code), today: Day.today())
+        var task = QuickParse.parse(text, areas: choices.map(\.code), today: begun)
         if task.area == nil { task.area = area }
-        if task.when == nil && task.due == nil && today { task.when = Day.today() }
+        if task.when == nil && task.due == nil && today { task.when = begun }
         return task
     }
 
     var body: some View {
         let task = parsed
         NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("Ką reikia padaryti?", text: $text, axis: .vertical)
-                    .font(.title3)
-                    .lineLimit(1...4)
-                    .focused($typing)
-                    .submitLabel(.done)
-                chips(task)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        Toggle(isOn: $today) { Label("Šiandien", systemImage: "sun.max") }
-                            .toggleStyle(.button)
-                        ForEach(choices) { choice in
-                            Toggle(isOn: Binding(get: { area == choice.code }, set: { area = $0 ? choice.code : nil })) {
-                                Text("\(choice.emoji) \(choice.name)")
-                            }
-                            .toggleStyle(.button)
-                        }
-                    }
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                }
-                Text(problem ?? "Supranta: rytoj, penktadienį, iki penktadienio, +3, 10:00, 15min, #sritis, !1")
-                    .font(.footnote)
-                    .foregroundStyle(problem == nil ? Color.secondary : Color.red)
-                Spacer(minLength: 0)
-            }
-            .padding(20)
+            form(task)
             .navigationTitle("Nauja užduotis")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -87,6 +63,7 @@ struct QuickAddSheet: View {
                     Button("Atšaukti") {
                         if dirty { leaving = true } else { dismiss() }
                     }
+                    .disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Išsaugoti") { Task { await save(task) } }
@@ -98,7 +75,10 @@ struct QuickAddSheet: View {
                 restore()
                 typing = true
             }
-            .interactiveDismissDisabled(dirty)
+            .onChange(of: text) { _, now in
+                if now.isEmpty { begun = Day.today() }
+            }
+            .interactiveDismissDisabled(dirty || busy)
             .askToDiscard($leaving, keep: later, discard: {
                 finished = true
                 Drafts.task = nil
@@ -109,11 +89,44 @@ struct QuickAddSheet: View {
                 if !Task.isCancelled { keep() }
             }
             .onChange(of: scene) { _, now in
-                if now != .active { keep() }
+                if now != .active { keep() } else if text.isEmpty { begun = Day.today() }
             }
             .onDisappear(perform: keep)
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func form(_ task: QuickTask) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TextField("Ką reikia padaryti?", text: $text, axis: .vertical)
+                .font(.title3)
+                .lineLimit(1...4)
+                .focused($typing)
+                .submitLabel(.done)
+            chips(task)
+            if scene == .active, dirty, begun != Day.today() { counted }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Toggle(isOn: $today) { Label("Šiandien", systemImage: "sun.max") }
+                        .toggleStyle(.button)
+                    ForEach(choices) { choice in
+                        Toggle(isOn: Binding(get: { area == choice.code }, set: { area = $0 ? choice.code : nil })) {
+                            Text("\(choice.emoji) \(choice.name)")
+                        }
+                        .toggleStyle(.button)
+                    }
+                }
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            }
+            Text(problem ?? "Supranta: rytoj, penktadienį, iki penktadienio, +3, 10:00, 15min, #sritis, !1")
+                .font(.footnote)
+                .foregroundStyle(problem == nil ? Color.secondary : Color.red)
+            Spacer(minLength: 0)
+        }
+        // What is typed while the task is on its way would be lost with the closing sheet.
+        .disabled(busy)
+        .padding(20)
     }
 
     /// Closes and leaves the draft for another time.
@@ -131,7 +144,20 @@ struct QuickAddSheet: View {
         guard text.isEmpty, let old = Drafts.task else { return }
         text = old.text
         today = old.today
+        begun = old.day
         if area == nil { area = old.area }
+    }
+
+    /// Says that the days in the words are counted from the day of the draft.
+    private var counted: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Juodraštis pradėtas \(begun): dienos skaičiuojamos nuo tada", systemImage: "exclamationmark.triangle")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+            Button("Skaičiuoti nuo šiandien") { begun = Day.today() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
     }
 
     @ViewBuilder private func chips(_ task: QuickTask) -> some View {
@@ -184,9 +210,9 @@ struct QuickAddSheet: View {
             }
             finished = true
             Drafts.task = nil
-            center.toast = TaskToast(text: "Pridėta: \(task.title)", undo: answer["undo_id"].string)
-            center.changed()
             dismiss()
+            center.say("Pridėta: \(task.title)", undo: answer["undo_id"].string)
+            center.changed()
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
         }
@@ -231,6 +257,11 @@ struct TaskDetailSheet: View {
     @State private var cancelling = false
     @State private var reason = ""
     @State private var leaving = false
+    /// Saved or thrown away: there is no draft to keep any more.
+    @State private var finished = false
+    /// Changes that were typed over another version of the task: the person says whether to use them.
+    @State private var older: TaskEdit?
+    @Environment(\.scenePhase) private var scene
 
     private struct Step: Identifiable, Equatable {
         let id = UUID()
@@ -243,45 +274,117 @@ struct TaskDetailSheet: View {
     private static let energies = [("", "–"), ("low", "Maža"), ("medium", "Vidutinė"), ("high", "Didelė")]
 
     private var closed: Bool { loaded["closed_at"].string != nil }
-    private var dirty: Bool { !loaded.isNull && !closed && (!changes().isEmpty || !newStep.trimmingCharacters(in: .whitespaces).isEmpty) }
+    private var dirty: Bool { edit != nil }
+
+    /// What was changed and not sent yet, as it waits on the disk.
+    private var edit: TaskEdit? {
+        guard !loaded.isNull, !closed else { return nil }
+        let fields = changes()
+        guard !fields.isEmpty, let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return nil }
+        return TaskEdit(id: id, stamp: loaded["updated_at"].string, changes: data)
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if loaded.isNull {
-                    if let problem {
-                        Text(problem).foregroundStyle(.red)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity)
+            card
+                .alert("Yra neišsaugotų pakeitimų", isPresented: Binding(get: { older != nil }, set: { _ in })) {
+                    Button("Naudoti juodraštį") {
+                        if let older { restore(older) }
+                        older = nil
                     }
+                    Button("Išmesti juodraštį", role: .destructive) {
+                        older = nil
+                        forget()
+                    }
+                } message: {
+                    Text("Nuo to laiko užduotis pakeista kitur. Juodraštyje likę laukai pakeis naujesnius, kai išsaugosi.")
+                }
+        }
+        .interactiveDismissDisabled(dirty || busy)
+        .task(id: edit) {
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { keep() }
+        }
+        .onChange(of: scene) { _, now in
+            if now != .active { keep() }
+        }
+        .onDisappear(perform: keep)
+    }
+
+    private var card: some View {
+        Form {
+            if loaded.isNull {
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
                 } else {
-                    fields
+                    ProgressView().frame(maxWidth: .infinity)
                 }
-            }
-            .navigationTitle("Užduotis")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Uždaryti") {
-                        if dirty { leaving = true } else { dismiss() }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Išsaugoti") { Task { await save() } }
-                        .disabled(busy || loaded.isNull || closed || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .task { await load() }
-            .interactiveDismissDisabled(dirty)
-            .askToDiscard($leaving, discard: { dismiss() })
-            .alert("Kodėl atšaukiama?", isPresented: $cancelling) {
-                TextField("Priežastis", text: $reason)
-                Button("Atšaukti užduotį", role: .destructive) {
-                    Task { await cancel() }
-                }
-                Button("Palikti", role: .cancel) {}
+            } else {
+                fields
             }
         }
+        .disabled(busy)
+        .navigationTitle("Užduotis")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Uždaryti") {
+                    if dirty { leaving = true } else { dismiss() }
+                }
+                .disabled(busy)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Išsaugoti") { Task { await save() } }
+                    .disabled(busy || loaded.isNull || closed || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .task { await load() }
+        .askToDiscard($leaving, keep: later, discard: {
+            finished = true
+            forget()
+            dismiss()
+        })
+        .alert("Kodėl atšaukiama?", isPresented: $cancelling) {
+            TextField("Priežastis", text: $reason)
+            Button("Atšaukti užduotį", role: .destructive) {
+                Task { await cancel() }
+            }
+            Button("Palikti", role: .cancel) {}
+        }
+    }
+
+    /// Closes and leaves the changes for another time.
+    private func later() {
+        keep()
+        dismiss()
+    }
+
+    private func keep() {
+        let edit = edit
+        switch DraftStep.next(opened: !loaded.isNull && !closed && older == nil, finished: finished, changed: edit != nil) {
+        case .keep:
+            if let edit { Drafts.edits = Drafts.edits.filter { $0.id != id } + [edit] }
+        case .drop:
+            forget()
+        case .wait:
+            break
+        }
+    }
+
+    private func forget() {
+        let all = Drafts.edits
+        if all.contains(where: { $0.id == id }) { Drafts.edits = all.filter { $0.id != id } }
+    }
+
+    /// Puts the changes of the draft over the task; `loaded` stays what the server has.
+    private func restore(_ old: TaskEdit) {
+        show(loaded.merging(Self.shown(old.changes)))
+    }
+
+    /// The fields of a change under the names a task has them.
+    private static func shown(_ changes: Data) -> JSON {
+        guard let fields = try? JSON(data: changes) else { return .null }
+        return fields["focus"].isNull ? fields : fields.merging(.object(["in_focus": fields["focus"]]))
     }
 
     @ViewBuilder private var fields: some View {
@@ -396,35 +499,45 @@ struct TaskDetailSheet: View {
         async let list: Void = areas.load("/api/tasks/areas", model: model)
         do {
             let task = try JSON(data: try await api.get("/api/tasks/\(id)"))["task"]
-            title = task["title"].string ?? ""
-            status = task["status"].string ?? "inbox"
-            focus = task["in_focus"].bool
-            area = task["area"].string ?? ""
-            priority = min(task["priority"].int ?? 3, 3)
-            let day = task["when"].string.flatMap { Day.date($0) }
-            hasWhen = day != nil
-            when = day ?? Date()
-            if let time = task["when_time"].string, let day {
-                let parts = time.split(separator: ":").compactMap { Int($0) }
-                if parts.count >= 2, let exact = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: day) {
-                    when = exact
-                    hasTime = true
-                }
-            }
-            let deadline = task["due"].string.flatMap { Day.date($0) }
-            hasDue = deadline != nil
-            due = deadline ?? Date()
-            estimate = task["estimate_min"].int ?? 0
-            energy = task["energy"].string ?? ""
-            repeatRule = task["repeat"].string ?? ""
-            waitingOn = task["waiting_on"].string ?? ""
-            notes = task["notes"].string ?? ""
-            steps = task["checklist"].array.compactMap { step in step["text"].string.map { Step(text: $0, done: step["done"].bool) } }
+            show(task)
             loaded = task
+            if !closed, let old = Drafts.edits.first(where: { $0.id == id }) {
+                // Over another version of the task the changes come back only when the person says so.
+                if old.stamp == task["updated_at"].string { restore(old) } else { older = old }
+            }
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko atidaryti"
         }
         await list
+    }
+
+    /// Fills the form.
+    private func show(_ task: JSON) {
+        title = task["title"].string ?? ""
+        status = task["status"].string ?? "inbox"
+        focus = task["in_focus"].bool
+        area = task["area"].string ?? ""
+        priority = min(task["priority"].int ?? 3, 3)
+        let day = task["when"].string.flatMap { Day.date($0) }
+        hasWhen = day != nil
+        when = day ?? Date()
+        hasTime = false
+        if let time = task["when_time"].string, let day {
+            let parts = time.split(separator: ":").compactMap { Int($0) }
+            if parts.count >= 2, let exact = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: day) {
+                when = exact
+                hasTime = true
+            }
+        }
+        let deadline = task["due"].string.flatMap { Day.date($0) }
+        hasDue = deadline != nil
+        due = deadline ?? Date()
+        estimate = task["estimate_min"].int ?? 0
+        energy = task["energy"].string ?? ""
+        repeatRule = task["repeat"].string ?? ""
+        waitingOn = task["waiting_on"].string ?? ""
+        notes = task["notes"].string ?? ""
+        steps = task["checklist"].array.compactMap { step in step["text"].string.map { Step(text: $0, done: step["done"].bool) } }
     }
 
     private func addStep() {
@@ -456,7 +569,10 @@ struct TaskDetailSheet: View {
         put("energy", energy, was["energy"].string)
         put("repeat", repeatRule, was["repeat"].string)
         put("notes", notes, was["notes"].string)
-        let list = steps.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        // A step that was typed and not added yet counts too.
+        let list = (steps + [Step(text: newStep.trimmingCharacters(in: .whitespaces), done: false)])
+            .filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            .prefix(50)
         let before = was["checklist"].array.filter { $0["text"].string != nil }.map { [$0["text"].string ?? "", $0["done"].bool ? "1" : "0"] }
         if list.map({ [$0.text, $0.done ? "1" : "0"] }) != before {
             fields["checklist"] = list.map { ["text": $0.text, "done": $0.done] as [String: Any] }
@@ -465,7 +581,10 @@ struct TaskDetailSheet: View {
     }
 
     private func save() async {
-        if await store() { dismiss() }
+        guard !busy, await store() else { return }
+        finished = true
+        forget()
+        dismiss()
     }
 
     /// Sends the changes; false when they did not get through.
@@ -478,7 +597,9 @@ struct TaskDetailSheet: View {
         defer { busy = false }
         do {
             let answer = try await api.send("PATCH", "/api/tasks/\(id)", body: fields)
-            center.toast = TaskToast(text: "Išsaugota: \(title)", undo: answer["undo_id"].string)
+            // The card may stay open when the tick after this fails: what went through is no change any more.
+            if let sent = try? JSONSerialization.data(withJSONObject: fields) { loaded = loaded.merging(Self.shown(sent)) }
+            center.say("Išsaugota: \(title)", undo: answer["undo_id"].string)
             center.changed()
             return true
         } catch {
@@ -489,7 +610,7 @@ struct TaskDetailSheet: View {
 
     /// What was typed goes first, then the tick.
     private func finish() async {
-        guard let item = TaskItem(loaded), await store() else { return }
+        guard !busy, let item = TaskItem(loaded), await store() else { return }
         busy = true
         defer { busy = false }
         leave(await center.complete(item, model: model))
@@ -503,6 +624,9 @@ struct TaskDetailSheet: View {
     }
 
     private func cancel() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         addStep()
         var fields = changes()
         // A closed task cannot be one of the main ones.
@@ -515,6 +639,8 @@ struct TaskDetailSheet: View {
     /// The card closes when the change got through; otherwise it stays with what was typed and says why.
     private func leave(_ done: Bool) {
         if done {
+            finished = true
+            forget()
             dismiss()
         } else {
             problem = center.problem

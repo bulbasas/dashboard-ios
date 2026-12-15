@@ -101,14 +101,14 @@ struct DayBoard: View {
     @State private var done = Resource()
 
     private var items: [TaskItem] {
-        answer.json["items"].array.compactMap(TaskItem.init).filter { !center.hidden.contains($0.id) }
+        answer.json["items"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) }
     }
 
     /// Closed today, by the clock of this iPhone.
     private var closedToday: [TaskItem] {
         let today = Day.today()
         return done.json["items"].array.compactMap(TaskItem.init).filter { item in
-            guard !center.hidden.contains(item.id), let closed = item.json["closed_at"].string.flatMap(Stamp.date) else { return false }
+            guard !center.hides(item.id), let closed = item.json["closed_at"].string.flatMap(Stamp.date) else { return false }
             return Day.string(closed) == today
         }
     }
@@ -156,9 +156,11 @@ struct DayBoard: View {
     }
 
     private func load() async {
-        async let first: Void = answer.load("/api/tasks", ["view": "today", "limit": "200"], model: model)
-        async let second: Void = done.load("/api/tasks", ["view": "done", "limit": "100"], model: model)
-        _ = await (first, second)
+        await center.refresh([answer, done]) {
+            async let first: Void = answer.load("/api/tasks", ["view": "today", "limit": "200"], model: model)
+            async let second: Void = done.load("/api/tasks", ["view": "done", "limit": "100"], model: model)
+            _ = await (first, second)
+        }
     }
 }
 
@@ -313,7 +315,7 @@ struct TaskListView: View {
     @State private var sorting = false
 
     private var items: [TaskItem] {
-        answer.json["items"].array.compactMap(TaskItem.init).filter { !center.hidden.contains($0.id) }
+        answer.json["items"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) }
     }
 
     var body: some View {
@@ -345,7 +347,9 @@ struct TaskListView: View {
     }
 
     private func load() async {
-        await answer.load("/api/tasks", query.merging(["limit": "200"]) { a, _ in a }, model: model)
+        await center.refresh([answer]) {
+            await answer.load("/api/tasks", query.merging(["limit": "200"]) { a, _ in a }, model: model)
+        }
     }
 }
 
@@ -371,7 +375,7 @@ struct ProjectView: View {
 
     var body: some View {
         let project = answer.json["project"]
-        let steps = answer.json["steps"].array.compactMap(TaskItem.init).filter { !center.hidden.contains($0.id) }
+        let steps = answer.json["steps"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) }
         let open = steps.filter { $0.json["closed_at"].string == nil }
         List {
             if answer.problem != nil || (answer.json.isNull && answer.loading) {
@@ -402,6 +406,8 @@ struct ProjectView: View {
     }
 
     private func load() async {
-        await answer.load("/api/tasks/projects/\(id)", model: model)
+        await center.refresh([answer]) {
+            await answer.load("/api/tasks/projects/\(id)", model: model)
+        }
     }
 }

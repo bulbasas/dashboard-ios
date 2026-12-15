@@ -46,6 +46,8 @@ struct TaskItem: Identifiable, Equatable {
 struct TaskToast: Equatable {
     let text: String
     let undo: String?
+    /// The row the change took away.
+    var row: Int?
     let stamp = Date()
 }
 
@@ -54,35 +56,55 @@ struct TaskToast: Equatable {
 @Observable
 final class TaskCenter {
     private(set) var version = 0
-    var toast: TaskToast?
+    private(set) var toast: TaskToast?
     var problem: String?
     /// The task whose card is open.
     var opened: Int?
-    /// Changed here, not yet confirmed by the server: such rows hide at once.
-    private(set) var hidden: Set<Int> = []
+    /// Changed here: such rows hide at once and stay hidden until a list comes that knows of the change.
+    private var rows = HiddenRows()
+
+    func hides(_ id: Int) -> Bool {
+        rows.contains(id)
+    }
 
     func changed() {
-        hidden = []
         version += 1
+    }
+
+    /// Loads the lists of a screen. When all of them have come fresh, the rows changed before the question show as the lists have them.
+    func refresh(_ lists: [Resource], _ load: () async -> Void) async {
+        let known = version
+        let began = Date()
+        await load()
+        guard lists.allSatisfy({ $0.isFresh(since: began) }) else { return }
+        withAnimation { rows.fresh(known) }
+    }
+
+    /// Puts a change on the bar. One that altered nothing has no way back and does not take the place of one that has.
+    func say(_ text: String, undo: String?, row: Int? = nil) {
+        if undo == nil && toast?.undo != nil { return }
+        toast = TaskToast(text: text, undo: undo, row: row)
+    }
+
+    func hush() {
+        toast = nil
     }
 
     /// Runs a change; `hide` takes the row away before the server answers. False: it did not get through.
     @discardableResult
     func run(_ text: String, hide: Int? = nil, model: AppModel, _ work: (API) async throws -> JSON) async -> Bool {
         guard let api = model.api else { return false }
-        if let hide { withAnimation { _ = hidden.insert(hide) } }
+        if let hide { withAnimation { rows.hide(hide) } }
         do {
             let answer = try await work(api)
-            toast = TaskToast(text: text, undo: answer["undo_id"].string)
+            say(text, undo: answer["undo_id"].string, row: hide)
             version += 1
-            // The rows come back with the fresh list; until then the hidden one stays hidden.
-            try? await Task.sleep(for: .milliseconds(600))
-            if let hide { hidden.remove(hide) }
+            if let hide { rows.confirm(hide, version: version) }
             return true
         } catch APIError.unauthorized {
             model.expire()
         } catch {
-            if let hide { _ = withAnimation { hidden.remove(hide) } }
+            if let hide { withAnimation { rows.show(hide) } }
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
         }
         return false
@@ -117,10 +139,11 @@ final class TaskCenter {
     }
 
     func undo(model: AppModel) async {
-        guard let api = model.api, let id = toast?.undo else { return }
+        guard let api = model.api, let last = toast, let id = last.undo else { return }
         toast = nil
         do {
             try await api.send("POST", "/api/tasks/undo", body: ["undo_id": id])
+            if let row = last.row { rows.show(row) }
             changed()
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko atšaukti"
@@ -140,7 +163,7 @@ struct TaskToastBar: View {
             }
             .task(id: toast) {
                 try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled { withAnimation { center.toast = nil } }
+                if !Task.isCancelled { withAnimation { center.hush() } }
             }
         }
     }

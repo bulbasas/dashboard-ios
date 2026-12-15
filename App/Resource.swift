@@ -15,11 +15,21 @@ final class Resource {
     private(set) var loading = false
     private var key = ""
 
+    /// When the shown answer was asked for; a saved copy has no such moment.
+    private var asked = Date.distantPast
+
+    /// What is shown was asked for at that moment or later.
+    func isFresh(since moment: Date) -> Bool {
+        asked >= moment
+    }
+
     func load(_ path: String, _ query: [String: String] = [:], model: AppModel) async {
         guard let api = model.api else { return }
         let wanted = path + "?" + query.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+        let began = Date()
         if wanted != key {
             key = wanted
+            asked = .distantPast
             problem = nil
             if let saved = DiskCache.answers.load(wanted), let copy = try? JSON(data: saved.data) {
                 json = copy
@@ -34,7 +44,9 @@ final class Resource {
         do {
             let data = try await api.get(path, query)
             let fresh = try JSON(data: data)
-            guard key == wanted else { return }
+            // An answer that was asked for earlier than the one shown comes too late.
+            guard key == wanted, began >= asked else { return }
+            asked = began
             json = fresh
             updated = Date()
             problem = nil

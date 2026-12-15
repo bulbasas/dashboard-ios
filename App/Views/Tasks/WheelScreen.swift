@@ -111,10 +111,17 @@ struct WheelScreen: View {
         .refreshable { await load() }
         .task(id: center.version) { await load() }
         .task(id: selected) {
-            if let selected { await tasks.load("/api/tasks", ["view": "all", "area": selected, "limit": "6"], model: model) }
+            await loadTasks()
         }
         .onChange(of: center.version) {
-            Task { if let selected { await tasks.load("/api/tasks", ["view": "all", "area": selected, "limit": "6"], model: model) } }
+            Task { await loadTasks() }
+        }
+    }
+
+    private func loadTasks() async {
+        guard let selected else { return }
+        await center.refresh([tasks]) {
+            await tasks.load("/api/tasks", ["view": "all", "area": selected, "limit": "6"], model: model)
         }
     }
 
@@ -178,7 +185,7 @@ struct WheelScreen: View {
                 count("\(area.projects)", "projektai", .primary)
                 count("\(closed(area.code))", "atlikta per 14 d.", .green)
             }
-            let items = tasks.json["items"].array.compactMap(TaskItem.init).filter { !center.hidden.contains($0.id) && $0.area == area.code }
+            let items = tasks.json["items"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) && $0.area == area.code }
             ForEach(items.prefix(5)) { item in
                 Divider()
                 TaskRow(item: item, showArea: false)

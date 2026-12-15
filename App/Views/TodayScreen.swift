@@ -9,6 +9,7 @@ struct TodayScreen: View {
     @State private var sleep = Resource()
     @State private var power = Resource()
     @State private var desk = Resource()
+    @State private var agenda = Resource()
     @State private var center = TaskCenter()
     @State private var settings = false
     @Environment(\.scenePhase) private var scene
@@ -52,7 +53,7 @@ struct TodayScreen: View {
                 if now == .active { Task { await load() } }
             }
             .onChange(of: center.version) {
-                Task { await desk.load("/api/tasks/overview", model: model) }
+                Task { await loadTasks() }
             }
             .sheet(isPresented: $settings) { SettingsScreen() }
         }
@@ -71,8 +72,17 @@ struct TodayScreen: View {
         async let a: Void = home.load("/api/home", model: model)
         async let b: Void = sleep.load("/api/d/sleep", model: model)
         async let c: Void = power.load("/api/d/battery", model: model)
-        async let d: Void = desk.load("/api/tasks/overview", model: model)
+        async let d: Void = loadTasks()
         _ = await (a, b, c, d)
+    }
+
+    /// The numbers from the overview, the tasks themselves from the list of today.
+    private func loadTasks() async {
+        await center.refresh([agenda]) {
+            async let a: Void = desk.load("/api/tasks/overview", model: model)
+            async let b: Void = agenda.load("/api/tasks", ["view": "today", "limit": "20"], model: model)
+            _ = await (a, b)
+        }
     }
 
     @ViewBuilder private var alerts: some View {
@@ -378,14 +388,9 @@ struct TodayScreen: View {
         }
     }
 
-    /// Three open tasks to tick here: the main ones first, then what is being done, what is late and what is due today.
+    /// Three open tasks to tick here, in the order of the server: the main ones first.
     private var nearest: [TaskItem] {
-        let json = desk.json
-        let all = json["focus"].array + json["doing"].array + json["overdue"].array + json["due_today"].array
-        var seen: Set<Int> = []
-        let open = all.compactMap(TaskItem.init).filter { item in
-            item.json["closed_at"].string == nil && !center.hidden.contains(item.id) && seen.insert(item.id).inserted
-        }
+        let open = agenda.json["items"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) }
         return Array(open.prefix(3))
     }
 

@@ -75,4 +75,11 @@ public struct ShownDay: Equatable, Sendable {
         turn(today: today)
         seen = now
     }
+
+    /// One look at the clock. An open editor holds the day; things ticked for an entry hold it for a short absence.
+    public mutating func follow(today: String, now: Date = Date(), returning: Bool, writing: Bool, ticked: Bool) {
+        if writing { return }
+        if ticked && !(returning && isLongAway(now: now)) { return }
+        if returning { back(today: today, now: now) } else { turn(today: today) }
+    }
 }

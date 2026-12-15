@@ -36,6 +36,11 @@ public enum JSON: Equatable, Sendable {
         return [:]
     }
 
+    /// This object with the fields of another one over its own.
+    public func merging(_ other: JSON) -> JSON {
+        .object(object.merging(other.object) { _, new in new })
+    }
+
     public var bool: Bool {
         if case .bool(let value) = self { return value }
         return false
