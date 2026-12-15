@@ -15,6 +15,8 @@ struct EditorSeed: Identifiable {
 struct EntryEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Read in the body, so a return to the app after midnight shows the date of the entry.
+    @Environment(\.scenePhase) private var scene
     let seed: EditorSeed
     let saved: () async -> Void
 
@@ -53,7 +55,10 @@ struct EntryEditor: View {
                         .lineLimit(6...40)
                         .focused($typing)
                 } footer: {
-                    if let problem { Text(problem).foregroundStyle(.red) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let problem { Text(problem).foregroundStyle(.red) }
+                        if entryID == nil, scene == .active, seed.day != Day.today() { Text("Įrašas bus išsaugotas prie \(seed.day) dienos") }
+                    }
                 }
                 Section("Nuotraukos") {
                     if !media.isEmpty {

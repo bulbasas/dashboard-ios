@@ -49,6 +49,40 @@ final class DayTests: XCTestCase {
     }
 }
 
+final class ShownDayTests: XCTestCase {
+    private let evening = Date(timeIntervalSince1970: 1_767_200_000)
+
+    func testTodayFollowsTheClock() {
+        var shown = ShownDay(today: "2026-03-09", now: evening)
+        shown.turn(today: "2026-03-10")
+        XCTAssertEqual(shown.day, "2026-03-10")
+        shown.leave(now: evening)
+        shown.back(today: "2026-03-11", now: evening.addingTimeInterval(60))
+        XCTAssertEqual(shown.day, "2026-03-11")
+    }
+
+    func testChosenDayStaysForAShortWhile() {
+        var shown = ShownDay(today: "2026-03-09", now: evening)
+        shown.choose("2026-03-02", today: "2026-03-09", now: evening)
+        shown.leave(now: evening)
+        shown.back(today: "2026-03-10", now: evening.addingTimeInterval(1800))
+        XCTAssertEqual(shown.day, "2026-03-02")
+        shown.turn(today: "2026-03-11")
+        XCTAssertEqual(shown.day, "2026-03-02")
+        shown.leave(now: evening)
+        shown.back(today: "2026-03-11", now: evening.addingTimeInterval(ShownDay.longAway))
+        XCTAssertEqual(shown.day, "2026-03-11")
+    }
+
+    func testYesterdayChosenAfterMidnightIsNotToday() {
+        var shown = ShownDay(today: "2026-03-09", now: evening)
+        // The screen has not noticed the midnight yet, and the owner taps the day that just ended.
+        shown.choose("2026-03-09", today: "2026-03-10", now: evening)
+        shown.turn(today: "2026-03-10")
+        XCTAssertEqual(shown.day, "2026-03-09")
+    }
+}
+
 final class TextTests: XCTestCase {
     func testNumbers() {
         XCTAssertEqual(Fmt.hours(7.42), "7 h 25 min")

@@ -32,3 +32,47 @@ public enum Day {
         return string(to, in: zone)
     }
 }
+
+/// The day a screen shows: it follows the clock while that day is today, and stays on a day the owner chose.
+public struct ShownDay: Equatable, Sendable {
+    /// Away for this long, and a chosen day gives way to today.
+    public static let longAway: TimeInterval = 4 * 3600
+
+    public private(set) var day: String
+    /// What was today when the screen last looked at the clock.
+    private var today: String
+    private var seen: Date
+
+    public init(today: String, now: Date = Date()) {
+        day = today
+        self.today = today
+        seen = now
+    }
+
+    public mutating func choose(_ day: String, today: String, now: Date = Date()) {
+        self.day = day
+        self.today = today
+        seen = now
+    }
+
+    /// The clock may have gone over midnight: today becomes the new today, a chosen day stays.
+    public mutating func turn(today: String) {
+        if day == self.today { day = today }
+        self.today = today
+    }
+
+    public mutating func leave(now: Date = Date()) {
+        seen = now
+    }
+
+    public func isLongAway(now: Date = Date()) -> Bool {
+        now.timeIntervalSince(seen) >= Self.longAway
+    }
+
+    /// The screen is in front of the owner again.
+    public mutating func back(today: String, now: Date = Date()) {
+        if isLongAway(now: now) { day = today }
+        turn(today: today)
+        seen = now
+    }
+}
