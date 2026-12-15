@@ -317,6 +317,61 @@ struct StepsDetail: View {
     }
 }
 
+/// The workouts of the half year the server sends, with the week and the month in numbers.
+struct WorkoutsDetail: View {
+    let json: JSON
+
+    var body: some View {
+        let week = json["week"]
+        let list = json["workouts"].array
+        DetailPage(title: "Treniruotės") {
+            DarkTile(title: "Ši savaitė") {
+                Line(name: "Kardio minutės", value: Self.share(week["cardioMin"].int, week["cardioGoal"].int))
+                Line(name: "Jėgos dienos", value: Self.share(week["strengthDays"].int, week["strengthGoal"].int))
+            }
+            DarkTile(title: "Šis mėnuo") {
+                Line(name: "Treniruotės", value: json["thisMonthN"].int.map(String.init) ?? "–")
+                Line(name: "Praėjusį mėnesį iki šios dienos", value: json["lastMonthToDateN"].int.map(String.init) ?? "–")
+                Line(name: "Aktyvios dienos", value: json["activeDays"].int.map(String.init) ?? "–")
+                Line(name: "Savaitės iš eilės", value: json["weekStreak"].int.map(String.init) ?? "–")
+            }
+            DarkTile(title: "Pusmetis: \(list.count)") {
+                LazyVStack(spacing: 10) {
+                    ForEach(Array(list.enumerated()), id: \.offset) { index, workout in
+                        if index > 0 { Divider() }
+                        WorkoutRow(workout: workout)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func share(_ value: Int?, _ goal: Int?) -> String {
+        guard let value else { return "–" }
+        return goal.map { "\(value) iš \($0)" } ?? "\(value)"
+    }
+}
+
+/// The estimate of the battery with the words about how it is made.
+struct EstimateDetail: View {
+    let home: JSON
+
+    var body: some View {
+        let hours = home["stressHourly"]["hours"].array
+        DetailPage(title: "Baterija") {
+            EstimateTile(home: home)
+            DarkTile(title: "Iš ko susideda") {
+                Line(name: "Ryto atsigavimas", value: home["recovery"]["today"]["score"].int.map { "\($0) %" } ?? "–")
+                Line(name: "Miego valandos", value: "\(hours.filter { $0["sleep"].bool }.count)")
+                Line(name: "Treniruočių valandos", value: "\(hours.filter { $0["workout"].bool }.count)")
+                Text("Tai programos įvertis, o ne matavimas: jis rodomas, kol serveris neturi savo baterijos skaičių.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 /// The weight of a month, as the first page has it.
 struct WeightDetail: View {
     let weight: JSON

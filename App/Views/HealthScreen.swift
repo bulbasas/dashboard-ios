@@ -64,7 +64,20 @@ struct HealthScreen: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder private var sleepCard: some View {
+    private var sleepCard: some View {
+        NavigationLink { SleepDetail(json: sleep.json) } label: { night }.buttonStyle(.plain)
+    }
+
+    private var workoutsCard: some View {
+        NavigationLink { WorkoutsDetail(json: workouts.json) } label: { training }.buttonStyle(.plain)
+    }
+
+    /// The arrow of a card that opens, at the end of its first row.
+    private var arrow: some View {
+        Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var night: some View {
         let json = sleep.json
         Card(title: "Miegas", symbol: "moon.fill", tint: .indigo) {
             HStack(spacing: 18) {
@@ -77,6 +90,8 @@ struct HealthScreen: View {
                     }
                     if let quality = json["quality"].string { Text(quality).font(.subheadline) }
                 }
+                Spacer(minLength: 0)
+                arrow
             }
             if let summary = json["summary"].string {
                 Text(summary).font(.subheadline).foregroundStyle(.secondary)
@@ -107,35 +122,20 @@ struct HealthScreen: View {
         }
     }
 
-    @ViewBuilder private var workoutsCard: some View {
+    @ViewBuilder private var training: some View {
         let json = workouts.json
         Card(title: "Treniruotės", symbol: "figure.run", tint: .orange) {
             HStack(spacing: 18) {
                 fact(json["week"]["cardioMin"].int.map { "\($0)" }, "kardio min. šią sav." + (json["week"]["cardioGoal"].int.map { " iš \($0)" } ?? ""))
                 fact(json["week"]["strengthDays"].int.map { "\($0)" }, "jėgos dienos" + (json["week"]["strengthGoal"].int.map { " iš \($0)" } ?? ""))
                 fact(json["thisMonthN"].int.map { "\($0)" }, "šį mėnesį")
+                arrow
             }
             ForEach(Array(json["workouts"].array.prefix(8).enumerated()), id: \.offset) { _, workout in
                 Divider()
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(workout["name"].string ?? workout["typeLt"].string ?? workout["type"].string ?? "Treniruotė")
-                        Text([workout["d"].string, workout["time"].string].compactMap { $0 }.joined(separator: " "))
-                            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    Spacer()
-                    Text(details(workout)).font(.footnote).foregroundStyle(.secondary).monospacedDigit().multilineTextAlignment(.trailing)
-                }
+                WorkoutRow(workout: workout)
             }
         }
-    }
-
-    private func details(_ workout: JSON) -> String {
-        var parts: [String] = []
-        if let minutes = workout["minutes"].int { parts.append(Fmt.minutes(minutes)) }
-        if let km = workout["km"].double, km > 0 { parts.append(Fmt.number(km, digits: 1) + " km") }
-        if let hr = workout["hr"].int { parts.append("♥ \(hr)") }
-        return parts.joined(separator: " · ")
     }
 
     private func fact(_ value: String?, _ name: String) -> some View {
@@ -145,6 +145,31 @@ struct HealthScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// One workout: what and when, how long, how far, how hard.
+struct WorkoutRow: View {
+    let workout: JSON
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(workout["name"].string ?? workout["typeLt"].string ?? workout["type"].string ?? "Treniruotė").multilineTextAlignment(.leading)
+                Text([workout["d"].string, workout["time"].string].compactMap { $0 }.joined(separator: " "))
+                    .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Spacer()
+            Text(details).font(.footnote).foregroundStyle(.secondary).monospacedDigit().multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var details: String {
+        var parts: [String] = []
+        if let minutes = workout["minutes"].int { parts.append(Fmt.minutes(minutes)) }
+        if let km = workout["km"].double, km > 0 { parts.append(Fmt.number(km, digits: 1) + " km") }
+        if let hr = workout["hr"].int { parts.append("♥ \(hr)") }
+        return parts.joined(separator: " · ")
     }
 }
 
