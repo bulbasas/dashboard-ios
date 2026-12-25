@@ -101,6 +101,24 @@ public enum TaskCalls {
         ServerCall("PATCH", "/api/tasks/\(id)", body: fields)
     }
 
+    /// The project of a new task. Taken off by hand on the page of a project it is a plain "none", which also keeps
+    /// the server from choosing by the folder; when nobody spoke of a project, nothing is said.
+    public static func projectOfNew(_ chosen: Int?, offered: Int?) -> JSON? {
+        if let chosen { return .number(Double(chosen)) }
+        return offered == nil ? nil : .null
+    }
+
+    /// The project of a saved task as a change; nothing when it stays, also in a closed one.
+    public static func projectChange(from was: Int?, to now: Int?) -> JSON? {
+        if was == now { return nil }
+        return now.map { .number(Double($0)) } ?? .null
+    }
+
+    /// Nothing was closed because the task was closed before: the server says so only in a warning.
+    public static func tickedNothing(_ answer: JSON) -> Bool {
+        !answer["completed"].isNull && answer["completed"].array.isEmpty
+    }
+
     /// Puts a task into a project, or takes it out of the one it is in.
     public static func link(task id: Int, project: Int?) -> ServerCall {
         changeTask(id, .object(["project": project.map { .number(Double($0)) } ?? .null]))
@@ -219,6 +237,15 @@ public struct Refusal: Equatable, Sendable {
         }
     }
 
+    /// The same after "undo": trying again would not help there.
+    public var undoText: String {
+        switch code {
+        case "conflict" where status != 503: return "Po to jau pakeista kas nors kita"
+        case "invalid_transition": return "Tai jau atšaukta"
+        default: return text
+        }
+    }
+
     private static let names = [
         "title": "Pavadinimas", "status": "Būsena", "area": "Sritis", "project": "Projektas", "priority": "Prioritetas", "due": "Terminas",
         "when": "Diena", "when_time": "Laikas", "waiting_on": "Ko laukiama", "result": "Rezultatas", "reason": "Priežastis", "focus": "Svarbiausia",
@@ -308,6 +335,11 @@ public struct ProjectInfo: Identifiable, Equatable, Sendable {
         done = max(json["done_count"].int ?? 0, 0)
         total = max(json["total_count"].int ?? 0, done)
         nextStep = json["next_step"]["title"].string
+    }
+
+    /// What a task may be put into: the open ones, and the one it is in or was given in a draft even when that is closed.
+    public static func choices(_ list: [ProjectInfo], own: Int?, picked: Int?) -> [ProjectInfo] {
+        list.filter { !$0.status.isClosed || $0.id == own || $0.id == picked }
     }
 
     public static func list(_ answer: JSON) -> [ProjectInfo] {

@@ -223,7 +223,7 @@ struct QuickAddSheet: View {
         if let time = task.time { body["when_time"] = time }
         if let due = task.due { body["due"] = due }
         if let area = task.area { body["area"] = area }
-        if let project { body["project"] = project }
+        if let chosen = TaskCalls.projectOfNew(project, offered: home) { body["project"] = chosen.int.map { $0 as Any } ?? NSNull() }
         if let priority = task.priority { body["priority"] = priority }
         if let estimate = task.estimate { body["estimate_min"] = estimate }
         // A task with a day, an area or a project is clear enough to skip the inbox.
@@ -544,7 +544,7 @@ struct TaskDetailSheet: View {
     /// The open projects and the one the task is in.
     private var projectChoices: [ProjectOption] {
         let own = loaded["project_id"].int
-        var list = ProjectInfo.list(projects.json).filter { !$0.status.isClosed || $0.id == own || $0.id == project }.map { ProjectOption(id: $0.id, title: $0.title) }
+        var list = ProjectInfo.choices(ProjectInfo.list(projects.json), own: own, picked: project).map { ProjectOption(id: $0.id, title: $0.title) }
         for id in [own, project == 0 ? nil : project].compactMap({ $0 }) where !list.contains(where: { $0.id == id }) {
             list.append(ProjectOption(id: id, title: id == own ? loaded["project"].string ?? "Projektas #\(id)" : "Projektas #\(id)"))
         }
@@ -661,7 +661,7 @@ struct TaskDetailSheet: View {
         put("waiting_on", status == "waiting" ? waitingOn : (was["waiting_on"].string ?? ""), was["waiting_on"].string)
         if focus != was["in_focus"].bool { fields["focus"] = focus }
         put("area", area, was["area"].string)
-        if project != (was["project_id"].int ?? 0) { fields["project"] = project == 0 ? NSNull() : project }
+        if let change = TaskCalls.projectChange(from: was["project_id"].int, to: project == 0 ? nil : project) { fields["project"] = change.int.map { $0 as Any } ?? NSNull() }
         if priority != (was["priority"].int ?? 3) { fields["priority"] = priority }
         put("when", hasWhen ? Day.string(when) : "", was["when"].string)
         let clock = Calendar.current.dateComponents([.hour, .minute], from: when)

@@ -113,6 +113,53 @@ final class ContractTests: XCTestCase {
         let card = try XCTUnwrap(BoardCard(json(#"{"id":3,"status":"cancelled"}"#)))
         XCTAssertEqual(Board.step(card, from: card.column, to: .done, .current), .nothing)
         XCTAssertEqual(Board.targets(card, from: card.column, .current), [.inbox, .someday, .todo, .doing, .waiting])
+        let claude = try XCTUnwrap(BoardCard(json(#"{"id":4,"status":"cancelled","queue":"claude","updated_at":"a"}"#)))
+        XCTAssertEqual(Board.targets(claude, from: claude.column, .current), [.inbox, .someday, .todo, .doing, .analysis, .waiting])
+        // Into an open column it goes as what it is.
+        XCTAssertEqual(Board.step(claude, from: .done, to: .todo, .current), .send(.object(["status": .string("todo")])))
+        XCTAssertEqual(TaskCalls.move(claude, .object(["status": .string("todo")])).body, json(#"{ "to": "todo", "from": "cancelled", "updated_at": "a" }"#))
+        // Opened again, it can be done.
+        var moves = BoardMoves()
+        moves.start(3, to: .todo)
+        moves.confirm(3, version: 1, card: BoardCard(json(#"{"id":3,"status":"todo"}"#)))
+        XCTAssertEqual(Board.step(moves.latest(card), from: moves.column(of: card), to: .done, .current), .ask)
+    }
+
+    func testATaskCalledOffWhileTheResultIsTyped() throws {
+        let cancelled = try XCTUnwrap(BoardCard(json(#"{"id":3,"status":"cancelled"}"#)))
+        let done = try XCTUnwrap(BoardCard(json(#"{"id":3,"status":"done"}"#)))
+        XCTAssertNotNil(Board.problem(.done, "Veikia", cancelled))
+        XCTAssertNil(Board.problem(.done, "Veikia", done))
+        XCTAssertNil(Board.problem(.waiting, "Laiško", cancelled))
+    }
+
+    func testTheProjectOfANewTask() {
+        XCTAssertEqual(TaskCalls.projectOfNew(7, offered: 7), .number(7))
+        XCTAssertEqual(TaskCalls.projectOfNew(nil, offered: 7), .null)
+        XCTAssertNil(TaskCalls.projectOfNew(nil, offered: nil))
+    }
+
+    func testAClosedProjectStaysWithItsTask() {
+        XCTAssertNil(TaskCalls.projectChange(from: 7, to: 7))
+        XCTAssertNil(TaskCalls.projectChange(from: nil, to: nil))
+        XCTAssertEqual(TaskCalls.projectChange(from: 7, to: nil), .null)
+        XCTAssertEqual(TaskCalls.projectChange(from: 7, to: 8), .number(8))
+        let list = ProjectInfo.list(json(#"{"items":[{"id":7,"status":"done"},{"id":8,"status":"active"},{"id":9,"status":"cancelled"}]}"#))
+        XCTAssertEqual(ProjectInfo.choices(list, own: 7, picked: 7).map(\.id), [7, 8])
+        XCTAssertEqual(ProjectInfo.choices(list, own: nil, picked: nil).map(\.id), [8])
+    }
+
+    func testATickOnAClosedTask() {
+        XCTAssertTrue(TaskCalls.tickedNothing(json(#"{"ok":true,"completed":[],"warnings":["…"]}"#)))
+        XCTAssertFalse(TaskCalls.tickedNothing(json(#"{"ok":true,"completed":[{"id":3}]}"#)))
+        XCTAssertFalse(TaskCalls.tickedNothing(json(#"{"ok":true}"#)))
+    }
+
+    func testUndoThatCannotBe() {
+        func text(_ status: Int, _ code: String) -> String? { Refusal(status: status, answer: json(#"{"error":{"code":"\#(code)"}}"#))?.undoText }
+        XCTAssertFalse(text(409, "conflict")?.contains("bandyk") == true)
+        XCTAssertTrue(text(503, "conflict")?.contains("Bandyk") == true)
+        XCTAssertEqual(text(400, "invalid_transition"), "Tai jau atšaukta")
     }
 
     func testAFolderNameStaysAfterAMoveOnAnOlderServer() throws {

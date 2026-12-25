@@ -158,7 +158,12 @@ final class TaskCenter {
     @discardableResult
     func complete(_ item: TaskItem, model: AppModel) async -> Bool {
         await run("Atlikta: \(item.title)", hide: item.id, model: model) { api in
-            try await api.send("POST", "/api/tasks/complete", body: ["ids": [item.id]])
+            let answer = try await api.send("POST", "/api/tasks/complete", body: ["ids": [item.id]])
+            if TaskCalls.tickedNothing(answer) {
+                self.changed()
+                throw APIError.server(409, "Užduotis jau buvo uždaryta kitur")
+            }
+            return answer
         }
     }
 
@@ -198,6 +203,8 @@ final class TaskCenter {
         } catch APIError.unauthorized {
             model.expire()
             return
+        } catch APIError.refused(let refusal) {
+            problem = "Nepavyko atšaukti. \(refusal.undoText)"
         } catch {
             problem = "Nepavyko atšaukti. \(Self.words(error))"
         }

@@ -312,7 +312,7 @@ private struct BoardView<Header: View>: View {
                         Button("Perkelti") {
                             if let answer { Task { await send(answer) } }
                         }
-                        .disabled(busy || answer == nil)
+                        .disabled(busy || answer == nil || (!waiting && card.isCancelled))
                     }
                 }
             }
@@ -323,7 +323,7 @@ private struct BoardView<Header: View>: View {
 
         private func send(_ fields: JSON) async {
             guard !busy else { return }
-            problem = Board.problem(question.column, text)
+            problem = Board.problem(question.column, text, card)
             guard problem == nil else { return }
             busy = true
             defer { busy = false }
@@ -334,7 +334,7 @@ private struct BoardView<Header: View>: View {
                 card = now
                 // Its own words of the other place are not to be lost under these.
                 let there = question.column == .waiting ? now.waitingOn : now.result
-                problem = there.map { "\(why). Ten parašyta: \($0)" } ?? why
+                problem = Board.problem(question.column, text, now) ?? there.map { "\(why). Ten parašyta: \($0)" } ?? why
             case .full(let refusal): problem = refusal.text
             }
         }

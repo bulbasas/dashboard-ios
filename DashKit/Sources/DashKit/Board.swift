@@ -346,9 +346,10 @@ public enum Board {
         }
     }
 
-    /// What the server would not take as it is.
-    public static func problem(_ column: BoardColumn, _ text: String) -> String? {
-        column == .waiting ? text.tooLong("Tekstas", 500) : text.tooLong("Rezultatas", 10000)
+    /// What the server would not take as it is. A task called off meanwhile has to be opened before it is done.
+    public static func problem(_ column: BoardColumn, _ text: String, _ card: BoardCard? = nil) -> String? {
+        if column == .done, card?.isCancelled == true { return "Užduotis atšaukta. Pirma grąžink ją į darbus" }
+        return column == .waiting ? text.tooLong("Tekstas", 500) : text.tooLong("Rezultatas", 10000)
     }
 
     /// The answer as the fields of the change. What is waited for has to be said, the result does not.
