@@ -96,6 +96,8 @@ private struct BoardView<Header: View>: View {
     @State private var overview = Resource()
     @State private var shown: BoardColumn? = .todo
     @State private var question: Question?
+    /// The card under the finger: only the columns that take it light up.
+    @State private var lifted: BoardCard?
     /// A card that found no place among the ones being done.
     @State private var crowded: Crowded?
 
@@ -133,7 +135,9 @@ private struct BoardView<Header: View>: View {
 
     var body: some View {
         let data = data
-        let cards = data.cards.filter { !center.hides($0.id) }
+        // Without the list of the closed a card just moved there would be nowhere.
+        let strays = usesLists && closed.problem != nil ? center.moves.missing(from: data.cards, queue) : []
+        let cards = (data.cards + strays).filter { !center.hides($0.id) }
         let source = usesLists ? open : board
         let lanes = Board.lanes(cards, queue: queue, features: center.features, filter: filter, moves: center.moves)
         VStack(spacing: 8) {
@@ -143,20 +147,24 @@ private struct BoardView<Header: View>: View {
             } else if source.json.isNull {
                 waiting
             } else {
-                if source.problem != nil { Freshness(resource: source).padding(.horizontal, 16) }
-                ColumnStrip(lanes: lanes, shown: $shown, drop: drop)
+                if source.problem != nil {
+                    Freshness(resource: source).padding(.horizontal, 16)
+                } else if usesLists && closed.problem != nil {
+                    Label("Atliktų atnaujinti nepavyko", systemImage: "wifi.slash").font(.footnote).foregroundStyle(.secondary)
+                }
+                ColumnStrip(lanes: lanes, shown: $shown, takes: takes, drop: drop)
                 columns(lanes, data.hidden)
             }
         }
         .padding(.top, 4)
         .task(id: Wanted(version: center.version, project: project)) { await load() }
         .sheet(item: $question) { question in
-            MoveSheet(question: question, latest: latest).environment(center)
+            MoveSheet(question: question).environment(center)
         }
         .confirmationDialog("Kurią grąžinti į „Daryti“?", isPresented: Binding(get: { crowded != nil }, set: { if !$0 { crowded = nil } }), titleVisibility: .visible, presenting: crowded) { crowded in
             // The server counts the card itself among the ones being done.
             ForEach(crowded.refusal.choices.filter { $0.id != crowded.card.id }) { choice in
-                Button(choice.title) { send(latest(crowded.card), .doing, .object(["status": .string("doing"), "pause_id": .number(Double(choice.id))])) }
+                Button(choice.title) { send(crowded.card, .doing, .object(["status": .string("doing"), "pause_id": .number(Double(choice.id))])) }
             }
             Button("Palikti kaip yra", role: .cancel) {}
         } message: { crowded in
@@ -169,7 +177,7 @@ private struct BoardView<Header: View>: View {
             HStack(alignment: .top, spacing: 10) {
                 ForEach(lanes) { lane in
                     LaneView(lane: lane, queue: queue, hidden: hidden[lane.column] ?? 0, hidesProject: queue == .all, shown: $shown,
-                             open: { center.opened = $0.id }, move: move, drop: drop, refresh: load)
+                             open: { center.opened = $0.id }, move: move, lift: { lifted = $0 }, takes: takes, drop: drop, refresh: load)
                         // The margins at the sides are what shows of the neighbours.
                         .containerRelativeFrame(.horizontal)
                         .id(lane.column)
@@ -203,28 +211,33 @@ private struct BoardView<Header: View>: View {
     }
 
     private func load() async {
-        await center.refresh([board]) {
-            await board.load(TaskCalls.board(queue, project: project), model: model)
+        let call = TaskCalls.board(queue, project: self.project)
+        if let version = await center.refresh([board], { await board.load(call, model: model) }), board.asks(call) {
+            center.landed(version, data.cards.map(\.id))
         }
+        // Another filter was chosen meanwhile: its own load does the rest.
+        guard !Task.isCancelled, board.asks(call) else { return }
         if !usesLists {
             center.learn(board: true)
             return
         }
         if board.unsupported { center.learn(board: false) }
         // The lists cannot be asked for "in no project": that is picked on the phone.
-        let project = project == 0 ? nil : project
-        await center.refresh([open, closed]) {
-            async let a: Void = open.load(TaskCalls.open(queue, project: project), pages: true, model: model)
-            async let b: Void = closed.load(TaskCalls.closed(queue, project: project), model: model)
+        let picked = self.project == 0 ? nil : self.project
+        let version = await center.refresh([open, closed]) {
+            async let a: Void = open.load(TaskCalls.open(queue, project: picked), pages: true, model: model)
+            async let b: Void = closed.load(TaskCalls.closed(queue, project: picked), model: model)
             async let c: Void = overview.load(TaskCalls.overview, model: model)
             _ = await (a, b, c)
         }
+        guard !Task.isCancelled, board.asks(call) else { return }
+        if let version { center.landed(version, data.cards.map(\.id)) }
         if !overview.json.isNull { center.learn(overview: overview.json) }
     }
 
-    /// The card as it is known now: a second try after a refusal starts from the fresh one.
-    private func latest(_ card: BoardCard) -> BoardCard {
-        center.moves.latest(data.cards.first { $0.id == card.id } ?? card)
+    private func takes(_ column: BoardColumn) -> Bool {
+        guard let lifted else { return true }
+        return Board.targets(lifted, from: center.moves.column(of: lifted), center.features).contains(column)
     }
 
     /// A card let go over a column.
@@ -248,7 +261,7 @@ private struct BoardView<Header: View>: View {
         Task {
             switch await center.move(card, to: column, fields, model: model) {
             case .done: break
-            case .failed(let why): center.problem = why
+            case .failed(let why), .stale(_, let why): center.problem = why
             case .full(let refusal): crowded = Crowded(card: card, refusal: refusal)
             }
         }
@@ -260,15 +273,16 @@ private struct BoardView<Header: View>: View {
         @Environment(TaskCenter.self) private var center
         @Environment(\.dismiss) private var dismiss
         let question: Question
-        let latest: (BoardCard) -> BoardCard
+        /// The card the answer is about. A change made elsewhere is taken over only after it was shown.
+        @State private var card: BoardCard
         @State private var text: String
         @State private var busy = false
         @State private var problem: String?
         @FocusState private var typing: Bool
 
-        init(question: Question, latest: @escaping (BoardCard) -> BoardCard) {
+        init(question: Question) {
             self.question = question
-            self.latest = latest
+            _card = State(initialValue: question.card)
             _text = State(initialValue: (question.column == .waiting ? question.card.waitingOn : question.card.result) ?? "")
         }
 
@@ -309,11 +323,18 @@ private struct BoardView<Header: View>: View {
 
         private func send(_ fields: JSON) async {
             guard !busy else { return }
+            problem = Board.problem(question.column, text)
+            guard problem == nil else { return }
             busy = true
             defer { busy = false }
-            switch await center.move(latest(question.card), to: question.column, fields, model: model) {
+            switch await center.move(card, to: question.column, fields, model: model) {
             case .done: dismiss()
             case .failed(let why): problem = why
+            case .stale(let now, let why):
+                card = now
+                // Its own words of the other place are not to be lost under these.
+                let there = question.column == .waiting ? now.waitingOn : now.result
+                problem = there.map { "\(why). Ten parašyta: \($0)" } ?? why
             case .full(let refusal): problem = refusal.text
             }
         }
@@ -324,6 +345,7 @@ private struct BoardView<Header: View>: View {
 private struct ColumnStrip: View {
     let lanes: [BoardLane]
     @Binding var shown: BoardColumn?
+    let takes: (BoardColumn) -> Bool
     let drop: ([String], BoardColumn) -> Bool
 
     var body: some View {
@@ -331,7 +353,7 @@ private struct ColumnStrip: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(lanes) { lane in
-                        Chip(lane: lane, chosen: lane.column == shown, drop: drop) {
+                        Chip(lane: lane, chosen: lane.column == shown, takes: takes, drop: drop) {
                             withAnimation(.snappy) { shown = lane.column }
                         }
                         .id(lane.column)
@@ -349,6 +371,7 @@ private struct ColumnStrip: View {
     private struct Chip: View {
         let lane: BoardLane
         let chosen: Bool
+        let takes: (BoardColumn) -> Bool
         let drop: ([String], BoardColumn) -> Bool
         let choose: () -> Void
         @State private var aimed = false
@@ -366,7 +389,7 @@ private struct ColumnStrip: View {
                 .contentShape(.capsule)
             }
             .buttonStyle(.plain)
-            .dropDestination(for: String.self) { tickets, _ in drop(tickets, lane.column) } isTargeted: { aimed = $0 }
+            .dropDestination(for: String.self) { tickets, _ in drop(tickets, lane.column) } isTargeted: { aimed = $0 && takes(lane.column) }
             .sensoryFeedback(.selection, trigger: aimed) { _, now in now }
             .accessibilityLabel("\(lane.column.title), kortelių: \(lane.cards.count)")
             .accessibilityAddTraits(chosen ? .isSelected : [])
@@ -383,6 +406,8 @@ private struct LaneView: View {
     @Binding var shown: BoardColumn?
     let open: (BoardCard) -> Void
     let move: (BoardCard, BoardColumn) -> Void
+    let lift: (BoardCard) -> Void
+    let takes: (BoardColumn) -> Bool
     let drop: ([String], BoardColumn) -> Bool
     let refresh: () async -> Void
     @State private var aimed = false
@@ -402,7 +427,7 @@ private struct LaneView: View {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     ForEach(lane.cards) { card in
-                        CardView(card: card, column: lane.column, hidesProject: hidesProject, open: { open(card) }, move: { move(card, $0) })
+                        CardView(card: card, column: lane.column, hidesProject: hidesProject, open: { open(card) }, move: { move(card, $0) }, lift: { lift(card) })
                     }
                     if lane.cards.isEmpty {
                         Text("Čia tuščia").font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 40)
@@ -419,17 +444,17 @@ private struct LaneView: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.card.opacity(0.45), in: .rect(cornerRadius: 22, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.accent, lineWidth: 2).opacity(aimed ? 1 : 0)
+            RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.accent, lineWidth: 2).opacity(aimed && takes(lane.column) ? 1 : 0)
         }
         .contentShape(.rect)
         .dropDestination(for: String.self) { tickets, _ in drop(tickets, lane.column) } isTargeted: { aimed = $0 }
-        // A card held over the edge of a neighbour turns the board to it.
+        // A card held over the edge of a neighbour turns the board to it, also when it only passes by.
         .task(id: aimed) {
             guard aimed, shown != lane.column else { return }
             try? await Task.sleep(for: .milliseconds(450))
             if !Task.isCancelled { withAnimation(.snappy) { shown = lane.column } }
         }
-        .sensoryFeedback(.selection, trigger: aimed) { _, now in now }
+        .sensoryFeedback(.selection, trigger: aimed) { _, now in now && takes(lane.column) }
     }
 }
 
@@ -441,6 +466,7 @@ private struct CardView: View {
     let hidesProject: Bool
     let open: () -> Void
     let move: (BoardColumn) -> Void
+    let lift: () -> Void
 
     private var busy: Bool { center.moves.isBusy(card.id) }
     private var targets: [BoardColumn] { Board.targets(card, from: column, center.features) }
@@ -511,7 +537,10 @@ private struct CardView: View {
         .opacity(busy ? 0.6 : 1)
         .contentShape(.rect(cornerRadius: 18))
         .onTapGesture(perform: open)
-        .draggable(card.ticket) {
+        .onDrag {
+            lift()
+            return NSItemProvider(object: card.ticket as NSString)
+        } preview: {
             Text(card.title).lineLimit(3).padding(14).frame(width: 240, alignment: .leading).background(Theme.card, in: .rect(cornerRadius: 18))
         }
         .accessibilityElement(children: .ignore)

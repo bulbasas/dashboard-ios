@@ -60,13 +60,13 @@ final class BoardTests: XCTestCase {
         XCTAssertTrue(moves.isBusy(7))
         XCTAssertEqual(moves.column(of: task), .doing)
         // A list asked for before the answer may still have the old column.
-        moves.fresh(9)
+        moves.fresh(9, [7])
         XCTAssertEqual(moves.column(of: task), .doing)
         moves.confirm(7, version: 3)
         XCTAssertFalse(moves.isBusy(7))
-        moves.fresh(2)
+        moves.fresh(2, [7])
         XCTAssertEqual(moves.column(of: task), .doing)
-        moves.fresh(3)
+        moves.fresh(3, [7])
         XCTAssertEqual(moves.column(of: task), .todo)
         moves.start(7, to: .waiting)
         moves.drop(7)
@@ -84,7 +84,7 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(moved?.waitingOn, "Laiško")
         XCTAssertEqual(moved.map { TaskCalls.move($0, .object(["status": .string("todo")])).body },
                        .object(["to": .string("todo"), "from": .string("waiting"), "updated_at": .string("b")]))
-        moves.fresh(1)
+        moves.fresh(1, [7])
         XCTAssertEqual(moves.latest(task), task)
     }
 
@@ -101,6 +101,80 @@ final class BoardTests: XCTestCase {
         let cards = [card(#"{"id":1,"status":"todo","priority":1}"#), card(#"{"id":2,"status":"todo","priority":3,"in_focus":true}"#)]
         let lanes = Board.lanes(cards, queue: .me, features: full, filter: .all, moves: BoardMoves())
         XCTAssertEqual(lanes.first { $0.column == .todo }?.cards.map(\.id), [2, 1])
+    }
+
+    func testAFailedSecondMoveKeepsTheFirst() {
+        let task = card(#"{"id":7,"status":"todo"}"#)
+        var moves = BoardMoves()
+        moves.start(7, to: .waiting)
+        moves.confirm(7, version: 1, card: card(#"{"id":7,"status":"waiting","updated_at":"b"}"#))
+        moves.start(7, to: .doing)
+        XCTAssertEqual(moves.column(of: task), .doing)
+        moves.drop(7)
+        XCTAssertEqual(moves.column(of: task), .waiting)
+        XCTAssertEqual(moves.latest(task).json["updated_at"].string, "b")
+    }
+
+    func testAListSaysNothingOfTheCardsItDoesNotHave() {
+        let task = card(#"{"id":7,"queue":"claude","status":"todo"}"#)
+        var moves = BoardMoves()
+        moves.start(7, to: .doing)
+        moves.confirm(7, version: 1, card: card(#"{"id":7,"queue":"claude","status":"doing"}"#))
+        moves.fresh(5, [1, 2])
+        XCTAssertEqual(moves.column(of: task), .doing)
+        XCTAssertEqual(moves.missing(from: [], .claude).map(\.id), [7])
+        XCTAssertEqual(moves.missing(from: [], .me), [])
+        XCTAssertEqual(moves.missing(from: [task], .all), [])
+        moves.fresh(5, [7])
+        XCTAssertEqual(moves.missing(from: [], .all), [])
+    }
+
+    func testACardWaitsWhileItsMoveIsTakenBack() {
+        let task = card(#"{"id":7,"status":"todo"}"#)
+        var moves = BoardMoves()
+        moves.start(7, to: .doing)
+        moves.confirm(7, version: 1)
+        moves.hold([7])
+        XCTAssertTrue(moves.isBusy(7))
+        moves.release([7], undone: false)
+        XCTAssertFalse(moves.isBusy(7))
+        XCTAssertEqual(moves.column(of: task), .doing)
+        moves.hold([7])
+        moves.release([7], undone: true)
+        XCTAssertEqual(moves.column(of: task), .todo)
+    }
+
+    func testTooLongWordsAreNotCut() {
+        XCTAssertNil(Board.problem(.waiting, String(repeating: "a", count: 500)))
+        XCTAssertNotNil(Board.problem(.waiting, String(repeating: "a", count: 501)))
+        XCTAssertNil(Board.problem(.done, String(repeating: "a", count: 501)))
+        var form = ProjectForm(kinds: true)
+        form.title = "Sodas"
+        form.aliases = (1...20).map { "sodas\($0)" }.joined(separator: "\n")
+        XCTAssertNil(form.problem())
+        form.aliases += "\nSODAS1"
+        XCTAssertNil(form.problem())
+        form.aliases += "\nsodas21"
+        XCTAssertNotNil(form.problem())
+        form.aliases = String(repeating: "a", count: 501)
+        XCTAssertNotNil(form.problem())
+        form.aliases = ""
+        form.notes = String(repeating: "a", count: 20001)
+        XCTAssertNotNil(form.problem())
+    }
+
+    func testADraftOfAProjectTakesOnlyWhatWasTyped() throws {
+        var before = ProjectForm()
+        before.title = "Sodas"
+        before.notes = "Seni"
+        var typed = before
+        typed.title = "Sodas ir tvora"
+        let draft = try JSONDecoder().decode(ProjectDraft.self, from: JSONEncoder().encode(ProjectDraft(id: 5, before: before, form: typed)))
+        var now = before
+        now.notes = "Nauji"
+        let form = draft.form.rebased(from: draft.before, onto: now)
+        XCTAssertEqual(form.title, "Sodas ir tvora")
+        XCTAssertEqual(form.changes(from: now), .object(["title": .string("Sodas ir tvora")]))
     }
 
     func testAMovedCardStandsFirstAmongTheDone() {

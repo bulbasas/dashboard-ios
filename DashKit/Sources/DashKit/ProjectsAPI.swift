@@ -203,7 +203,7 @@ public struct Refusal: Equatable, Sendable {
         case "limit_doing": return "Vienu metu daroma ne daugiau kaip \(limit ?? 2). Pirma kurią nors pristabdyk"
         case "limit_projects": return "Aktyvių projektų jau yra \(limit ?? 5). Pirma kurį nors pristabdyk"
         case "limit_area_projects": return "Šioje srityje daugiau aktyvių projektų nebetelpa. Pirma kurį nors pristabdyk"
-        case "stale": return "Užduotis tuo metu buvo pakeista kitur" + (now.map { $0.isCancelled ? " ir dabar yra atšaukta" : " ir dabar yra „\($0.column.title)“" } ?? "") + ". Perkelk dar kartą, jei reikia"
+        case "stale": return "Užduotis tuo metu buvo pakeista kitur" + (now.map { $0.isCancelled ? " ir dabar yra atšaukta" : " ir dabar yra „\($0.column.title)“" } ?? "") + ". Peržiūrėk ir bandyk dar kartą"
         case "not_found": return "Nerasta: gal jau ištrinta ar perkelta"
         case "conflict" where field == "aliases": return "Toks aplankas ar vardas jau priklauso kitam projektui"
         case "conflict" where status == 503: return "Serveris užimtas. Bandyk dar kartą po kelių sekundžių"
@@ -227,7 +227,7 @@ public struct Refusal: Equatable, Sendable {
     ]
 }
 
-public enum ProjectStatus: String, CaseIterable, Sendable {
+public enum ProjectStatus: String, CaseIterable, Codable, Sendable {
     case active, plan, idea, paused, done, cancelled
 
     public var title: String {
@@ -256,7 +256,7 @@ public enum ProjectStatus: String, CaseIterable, Sendable {
     public var isClosed: Bool { self == .done || self == .cancelled }
 }
 
-public enum ProjectKind: String, CaseIterable, Sendable {
+public enum ProjectKind: String, CaseIterable, Codable, Sendable {
     /// Has an end and takes a place among the active ones.
     case goal
     /// Goes on: a program, a site. Takes no place.
@@ -316,7 +316,7 @@ public struct ProjectInfo: Identifiable, Equatable, Sendable {
 }
 
 /// The form of a project, a new one or a saved one.
-public struct ProjectForm: Equatable, Sendable {
+public struct ProjectForm: Codable, Equatable, Sendable {
     public var title = ""
     /// None: this server does not know the kinds, and nothing about them is sent.
     public var kind: ProjectKind?
@@ -364,7 +364,10 @@ public struct ProjectForm: Equatable, Sendable {
     public func problem(from old: ProjectForm? = nil) -> String? {
         if title.trimmed.isEmpty { return "Pavadinimas negali būti tuščias" }
         if status == .cancelled && old?.status != .cancelled && reason.trimmed.isEmpty { return "Parašyk, kodėl projektas atšaukiamas" }
-        return nil
+        let names = names
+        if kind != nil, names.count > 20 { return "Aplankų ir vardų telpa 20, dabar yra \(names.count)" }
+        return title.tooLong("Pavadinimas", 200) ?? outcome.tooLong("Rezultatas", 4000) ?? why.tooLong("Laukas „Kodėl“", 4000) ?? notes.tooLong("Pastabos", 20000)
+            ?? reason.tooLong("Priežastis", 500) ?? names.lazy.compactMap { $0.tooLong("Aplankas ar vardas", 500) }.first
     }
 
     /// The fields of a new project.
@@ -382,10 +385,30 @@ public struct ProjectForm: Equatable, Sendable {
         .object(old.different(self))
     }
 
-    /// The lines of the aliases, without the empty and the repeated ones; the server takes twenty.
+    /// The changes of a draft over the project as it is now: only what was typed replaces it.
+    public func rebased(from old: ProjectForm, onto now: ProjectForm) -> ProjectForm {
+        var form = now
+        func take<T: Equatable>(_ path: WritableKeyPath<ProjectForm, T>) {
+            if self[keyPath: path] != old[keyPath: path] { form[keyPath: path] = self[keyPath: path] }
+        }
+        take(\.title)
+        take(\.kind)
+        take(\.aliases)
+        take(\.status)
+        take(\.area)
+        take(\.priority)
+        take(\.due)
+        take(\.outcome)
+        take(\.why)
+        take(\.notes)
+        take(\.reason)
+        return form
+    }
+
+    /// The lines of the aliases, without the empty and the repeated ones.
     private var names: [String] {
         var seen: Set<String> = []
-        return Array(aliases.split(whereSeparator: \.isNewline).map { String($0).trimmed }.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.prefix(20))
+        return aliases.split(whereSeparator: \.isNewline).map { String($0).trimmed }.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     }
 
     private func different(_ new: ProjectForm) -> [String: JSON] {
@@ -414,6 +437,12 @@ public struct ProjectForm: Equatable, Sendable {
 
 extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The words for a text the server would not take whole.
+    func tooLong(_ name: String, _ limit: Int) -> String? {
+        let count = trimmed.utf16.count
+        return count > limit ? "\(name): telpa \(limit) ženklų, dabar yra \(count)" : nil
+    }
 
     /// The server counts UTF-16 units; a letter is never cut in two.
     func clipped(_ limit: Int) -> String {

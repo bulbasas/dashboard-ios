@@ -30,6 +30,7 @@ struct TaskItem: Identifiable, Equatable {
         if let due = json["due"].string { parts.append("iki \(Self.short(due))") }
         if let when = json["when"].string { parts.append([Self.short(when), json["when_time"].string].compactMap { $0 }.joined(separator: " ")) }
         if let minutes = json["estimate_min"].int { parts.append(Fmt.minutes(minutes)) }
+        if status == "cancelled" { parts.append("atšaukta") }
         if let who = json["waiting_on"].string { parts.append("laukiama: \(who)") }
         if json["repeat"].string != nil { parts.append("↻") }
         return parts.joined(separator: " · ")
@@ -70,6 +71,7 @@ final class TaskCenter {
     private(set) var moves = BoardMoves()
     /// What the server can do, as its overview said last.
     private(set) var features = ServerFeatures()
+    private var probed = false
 
     func hides(_ id: Int) -> Bool {
         rows.contains(id)
@@ -90,14 +92,32 @@ final class TaskCenter {
     }
 
     /// Loads the lists of a screen. When all of them have come fresh, the rows changed before the question show as the lists have them.
-    func refresh(_ lists: [Resource], _ load: () async -> Void) async {
+    /// Gives the version the lists are of, or nothing when one of them did not come.
+    @discardableResult
+    func refresh(_ lists: [Resource], _ load: () async -> Void) async -> Int? {
         let known = version
         let began = Date()
         await load()
-        guard lists.allSatisfy({ $0.isFresh(since: began) }) else { return }
-        withAnimation {
-            rows.fresh(known)
-            moves.fresh(known)
+        guard lists.allSatisfy({ $0.isFresh(since: began) }) else { return nil }
+        withAnimation { rows.fresh(known) }
+        return known
+    }
+
+    /// A board of this version came with these cards.
+    func landed(_ version: Int, _ ids: [Int]) {
+        withAnimation { moves.fresh(version, ids) }
+    }
+
+    /// Asks once whether the server has the board, for the screens that do not show it.
+    func probe(model: AppModel) async {
+        guard let api = model.api, !probed, !features.projects else { return }
+        do {
+            _ = try await api.run(TaskCalls.board(.me, project: 0))
+            learn(board: true)
+        } catch APIError.server, APIError.refused {
+            probed = true
+        } catch {
+            // No connection: the next screen asks again.
         }
     }
 
@@ -165,13 +185,16 @@ final class TaskCenter {
 
     func undo(model: AppModel) async {
         guard let api = model.api, let last = toast, !last.undo.isEmpty else { return }
+        // The next move of the card is on its way: taking the last one back now would mix the two.
+        guard !last.rows.contains(where: moves.isBusy) else { return }
         toast = nil
+        var undone = false
+        moves.hold(last.rows)
+        defer { withAnimation { moves.release(last.rows, undone: undone) } }
         do {
             for id in last.undo { _ = try await api.run(TaskCalls.undo(id)) }
-            for row in last.rows {
-                rows.show(row)
-                withAnimation { moves.drop(row) }
-            }
+            last.rows.forEach { rows.show($0) }
+            undone = true
         } catch APIError.unauthorized {
             model.expire()
             return
@@ -189,6 +212,8 @@ final class TaskCenter {
     enum MoveOutcome: Equatable {
         case done
         case failed(String)
+        /// Changed elsewhere: the task as it is now, and the words about it.
+        case stale(BoardCard, String)
         /// Too many are being done: one of these has to give way.
         case full(Refusal)
     }
@@ -215,6 +240,7 @@ final class TaskCenter {
             withAnimation(.snappy) {
                 if let now = refusal?.now, now.id == card.id { moves.settle(now, version: version) } else { moves.drop(card.id) }
             }
+            if let refusal, let now = refusal.now, now.id == card.id { return .stale(now, refusal.text) }
             if let refusal, refusal.code == "limit_doing", refusal.choices.contains(where: { $0.id != card.id }) { return .full(refusal) }
             return .failed(Self.words(error))
         }

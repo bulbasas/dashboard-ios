@@ -102,7 +102,18 @@ enum Drafts {
         set { save(newValue.isEmpty ? nil : newValue, "edits") }
     }
 
-    static var count: Int { diary.count + edits.count + (task == nil ? 0 : 1) }
+    /// New tasks begun on the page of a project, by its number: each project keeps its own.
+    static var projectTasks: [Int: TaskDraft] {
+        get { load("projectTasks") ?? [:] }
+        set { save(newValue.isEmpty ? nil : newValue, "projectTasks") }
+    }
+
+    static var projects: [ProjectDraft] {
+        get { load("projects") ?? [] }
+        set { save(newValue.isEmpty ? nil : newValue, "projects") }
+    }
+
+    static var count: Int { diary.count + edits.count + projectTasks.count + projects.count + (task == nil ? 0 : 1) }
 
     private static func load<T: Decodable>(_ key: String) -> T? {
         DiskCache.drafts.load(key).flatMap { try? JSONDecoder().decode(T.self, from: $0.data) }

@@ -103,7 +103,7 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(lanes.first { $0.column == .doing }?.cards, [])
         // The next move starts from it.
         XCTAssertEqual(TaskCalls.move(moves.latest(old), .object(["status": .string("doing")])).body?["from"].string, "waiting")
-        moves.fresh(4)
+        moves.fresh(4, [12])
         XCTAssertEqual(moves.latest(old), old)
         let cancelled = Refusal(status: 409, answer: json(#"{"error":{"code":"stale","details":{"item":{"id":12,"status":"cancelled"}}}}"#))
         XCTAssertTrue(cancelled?.text.contains("atšaukta") == true)

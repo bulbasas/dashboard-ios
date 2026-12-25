@@ -194,54 +194,79 @@ public enum ProjectFilter: Hashable, Sendable {
 
 /// The cards moved on the phone: they stand in the new column at once and stay there until a list comes that knows of it.
 public struct BoardMoves: Equatable, Sendable {
-    private struct Mark: Equatable {
-        var column: BoardColumn
-        /// The version of the data that has the move; none while the server has not answered.
-        var version: Int?
+    private struct Known: Equatable {
         /// The task as the server gave it back: the next move starts from it.
         var card: BoardCard?
+        var column: BoardColumn
+        /// The version of the data that has the move.
+        var version: Int
     }
 
-    private var marks: [Int: Mark] = [:]
+    /// What the server has said and no list has shown yet.
+    private var known: [Int: Known] = [:]
+    /// On the way: the server has not answered.
+    private var going: [Int: BoardColumn] = [:]
+    /// A change of these is being taken back.
+    private var held: Set<Int> = []
 
     public init() {}
 
     public func column(of card: BoardCard) -> BoardColumn {
-        marks[card.id]?.column ?? card.column
+        going[card.id] ?? known[card.id]?.column ?? card.column
     }
 
     /// The card with what the server said after the move.
     public func latest(_ card: BoardCard) -> BoardCard {
-        marks[card.id]?.card.map { BoardCard($0.json, byFolder: card.byFolder) ?? card } ?? card
+        known[card.id]?.card.map { BoardCard($0.json, byFolder: card.byFolder) ?? card } ?? card
     }
 
     /// The server has not answered yet: such a card does not move again.
     public func isBusy(_ id: Int) -> Bool {
-        marks[id].map { $0.version == nil } ?? false
+        going[id] != nil || held.contains(id)
     }
 
     public mutating func start(_ id: Int, to column: BoardColumn) {
-        marks[id] = Mark(column: column)
+        going[id] = column
     }
 
     public mutating func confirm(_ id: Int, version: Int, card: BoardCard? = nil) {
-        marks[id]?.version = version
-        marks[id]?.card = card
+        guard let column = going.removeValue(forKey: id) else { return }
+        known[id] = Known(card: card, column: column, version: version)
     }
 
     /// The server refused because the task was changed elsewhere, and gave it as it is now: it stands where it really is.
     public mutating func settle(_ now: BoardCard, version: Int) {
-        marks[now.id] = Mark(column: now.column, version: version, card: now)
+        going[now.id] = nil
+        known[now.id] = Known(card: now, column: now.column, version: version)
     }
 
-    /// The move did not get through, or was undone: the card stands where the list has it.
+    /// The move did not get through: the card stands where the server had it before, an earlier move included.
     public mutating func drop(_ id: Int) {
-        marks[id] = nil
+        going[id] = nil
     }
 
-    /// A list that was asked for at this version has come.
-    public mutating func fresh(_ version: Int) {
-        marks = marks.filter { mark in mark.value.version.map { $0 > version } ?? true }
+    /// The last change of these is being taken back: they do not move meanwhile.
+    public mutating func hold(_ ids: [Int]) {
+        held.formUnion(ids)
+    }
+
+    /// The end of it. Taken back: the cards stand where the list has them.
+    public mutating func release(_ ids: [Int], undone: Bool) {
+        held.subtract(ids)
+        if undone { ids.forEach { known[$0] = nil } }
+    }
+
+    /// A list that was asked for at this version has come, with these cards. It says nothing of the others.
+    public mutating func fresh(_ version: Int, _ ids: [Int]) {
+        for id in ids {
+            if let mark = known[id], mark.version <= version { known[id] = nil }
+        }
+    }
+
+    /// Moved cards that are in none of the lists: one was closed, and the list of the closed did not come.
+    public func missing(from cards: [BoardCard], _ queue: BoardQueue) -> [BoardCard] {
+        let ids = Set(cards.map(\.id))
+        return known.values.compactMap(\.card).filter { !ids.contains($0.id) && (queue == .all || $0.isClaude == (queue == .claude)) }.sorted { $0.id < $1.id }
     }
 }
 
@@ -319,6 +344,11 @@ public enum Board {
         case .waiting, .done: return .ask
         default: return .send(.object(["status": .string(column.rawValue)]))
         }
+    }
+
+    /// What the server would not take as it is.
+    public static func problem(_ column: BoardColumn, _ text: String) -> String? {
+        column == .waiting ? text.tooLong("Tekstas", 500) : text.tooLong("Rezultatas", 10000)
     }
 
     /// The answer as the fields of the change. What is waited for has to be said, the result does not.

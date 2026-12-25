@@ -18,7 +18,7 @@ Without the queue of Claude or without projects the screen says that the server 
 
 ## Moves
 
-A card stands in the new column at once. When the server says no, it goes back, the reason is shown and the lists come anew. On `stale` the card of `details.item` is shown where it really is; the app does not repeat the move. While the server has not answered, the card does not move again. The next move starts from the task the server gave back, not from the list.
+A card stands in the new column at once. When the server says no, it goes back, the reason is shown and the lists come anew. On `stale` the card of `details.item` is shown where it really is; the app does not repeat the move. While the server has not answered, the card does not move again. The next move starts from the task the server gave back, not from the list. A question or a dialog keeps the card it was opened with, so a change made meanwhile is met as `stale` and shown before anything is written over it.
 "Laukiama" asks what is waited for, "Atlikta" asks for the result, which may stay empty. Over the limit of tasks being done, the app asks which other one to put back.
 
 ## Not there yet
@@ -28,4 +28,7 @@ Asked of the server:
 - `POST /api/tasks/projects` over the limit of active goals cannot take a `pause_id`; the app only says so and the project can begin as a plan.
 - The board of the own tasks shows the closed ones of 14 days, a board of one project all of them: the column says only that there are more.
 
-Left out of the app for now: drafts of a project on the disk (closing the form asks first), moves without a connection, choosing tasks while a project is being created (`task_ids`).
+- `POST /api/tasks/projects` has no key against repeating. After a lost answer the app looks for a new project with the same title before it sends again, and asks.
+- Nothing says what the server can do. The app asks for the board once and learns it from the answer; a field in the overview would be plainer.
+
+Left out of the app for now: moves without a connection, choosing tasks while a project is being created (`task_ids`).

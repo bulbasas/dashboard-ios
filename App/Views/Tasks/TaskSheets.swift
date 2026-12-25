@@ -38,7 +38,11 @@ struct QuickAddSheet: View {
     @Environment(\.scenePhase) private var scene
     @FocusState private var typing: Bool
 
+    /// The project whose page it was opened from: it has a draft of its own.
+    private let home: Int?
+
     init(today: Bool, area: String? = nil, project: ProjectInfo? = nil) {
+        home = project?.id
         _today = State(initialValue: today)
         _area = State(initialValue: area)
         _project = State(initialValue: project?.id)
@@ -85,7 +89,7 @@ struct QuickAddSheet: View {
             .interactiveDismissDisabled(dirty || busy)
             .askToDiscard($leaving, keep: later, discard: {
                 finished = true
-                Drafts.task = nil
+                stored = nil
                 dismiss()
             })
             .task(id: draft) {
@@ -145,20 +149,28 @@ struct QuickAddSheet: View {
     }
 
     private func keep() {
-        if !finished { Drafts.task = dirty ? draft : nil }
+        if !finished { stored = dirty ? draft : nil }
+    }
+
+    private var stored: TaskDraft? {
+        get {
+            if let home { return Drafts.projectTasks[home] }
+            return Drafts.task
+        }
+        nonmutating set {
+            if let home { Drafts.projectTasks[home] = newValue } else { Drafts.task = newValue }
+        }
     }
 
     /// The task that was not finished last time; an area chosen just now wins over the old one.
     private func restore() {
-        guard text.isEmpty, let old = Drafts.task else { return }
+        guard text.isEmpty, let old = stored else { return }
         text = old.text
         today = old.today
         begun = old.day
         if area == nil { area = old.area }
-        if project == nil {
-            project = old.project
-            projectTitle = old.projectTitle
-        }
+        project = old.project
+        projectTitle = old.projectTitle
     }
 
     /// Says that the days in the words are counted from the day of the draft.
@@ -223,7 +235,7 @@ struct QuickAddSheet: View {
                 return
             }
             finished = true
-            Drafts.task = nil
+            stored = nil
             dismiss()
             center.say("Pridėta: \(task.title)", undo: answer["undo_id"].string)
             center.changed()
@@ -570,6 +582,7 @@ struct TaskDetailSheet: View {
         guard let api = model.api else { return }
         async let known: Void = projects.load(TaskCalls.projects, model: model)
         async let list: Void = areas.load("/api/tasks/areas", model: model)
+        async let board: Void = center.probe(model: model)
         do {
             let task = try JSON(data: try await api.get("/api/tasks/\(id)"))["task"]
             show(task)
@@ -581,7 +594,22 @@ struct TaskDetailSheet: View {
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko atidaryti"
         }
-        _ = await (list, known)
+        _ = await (list, known, board)
+    }
+
+    /// The fields with the version they are a change of; an older server does not take that word.
+    private func guarded(_ fields: [String: Any]) -> [String: Any] {
+        guard center.features.projects, let stamp = loaded["updated_at"].string else { return fields }
+        return fields.merging(["expect": ["updated_at": stamp]]) { now, _ in now }
+    }
+
+    /// The task was changed elsewhere: shows it as it is now, with what was typed here still over it.
+    private func rebase() async {
+        guard let api = model.api, let mine = try? JSONSerialization.data(withJSONObject: changes()),
+              let task = try? JSON(data: try await api.get("/api/tasks/\(id)"))["task"], !task.isNull else { return }
+        show(task.merging(Self.shown(mine)))
+        loaded = task
+        problem = closed ? "Užduotis tuo metu buvo uždaryta kitur" : "Užduotis tuo metu buvo pakeista kitur. Tavo pakeitimai liko: išsaugojus jie pakeis naujesnius laukus"
     }
 
     /// Fills the form.
@@ -671,12 +699,17 @@ struct TaskDetailSheet: View {
         busy = true
         defer { busy = false }
         do {
-            let answer = try await api.send("PATCH", "/api/tasks/\(id)", body: fields)
+            let answer = try await api.send("PATCH", "/api/tasks/\(id)", body: guarded(fields))
             // The card may stay open when the tick after this fails: what went through is no change any more.
             if let sent = try? JSONSerialization.data(withJSONObject: fields) { loaded = loaded.merging(Self.shown(sent)) }
+            if let stamp = answer["item"]["updated_at"].string { loaded = loaded.merging(.object(["updated_at": .string(stamp)])) }
             center.say("Išsaugota: \(title)", undo: answer["undo_id"].string)
             center.changed()
             return true
+        } catch APIError.refused(let refusal) where refusal.code == "stale" {
+            problem = refusal.text
+            await rebase()
+            return false
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
             return false
@@ -708,7 +741,17 @@ struct TaskDetailSheet: View {
         if focus { fields["focus"] = nil }
         fields["status"] = "cancelled"
         fields["reason"] = reason.isEmpty ? "nebereikia" : reason
-        leave(await center.patch(id, fields, text: "Užduotis atšaukta", hide: true, model: model))
+        let body = guarded(fields)
+        var stale = false
+        leave(await center.run("Užduotis atšaukta", hide: id, model: model) { api in
+            do {
+                return try await api.send("PATCH", "/api/tasks/\(id)", body: body)
+            } catch APIError.refused(let refusal) where refusal.code == "stale" {
+                stale = true
+                throw APIError.refused(refusal)
+            }
+        })
+        if stale { await rebase() }
     }
 
     /// The card closes when the change got through; otherwise it stays with what was typed and says why.

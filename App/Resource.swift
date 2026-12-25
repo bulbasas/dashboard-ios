@@ -16,6 +16,8 @@ final class Resource {
     /// The server does not know the question: it is older than the app.
     private(set) var unsupported = false
     private var key = ""
+    /// The number of the last request: only its end is the end of the loading.
+    private var round = 0
 
     /// When the shown answer was asked for; a saved copy has no such moment.
     private var asked = Date.distantPast
@@ -23,6 +25,15 @@ final class Resource {
     /// What is shown was asked for at that moment or later.
     func isFresh(since moment: Date) -> Bool {
         asked >= moment
+    }
+
+    /// What is shown, or on its way, is the answer to this question.
+    func asks(_ call: ServerCall) -> Bool {
+        key == Self.key(call.path, call.query)
+    }
+
+    private static func key(_ path: String, _ query: [String: String]) -> String {
+        path + "?" + query.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
     }
 
     func load(_ call: ServerCall, pages: Bool = false, model: AppModel) async {
@@ -37,7 +48,7 @@ final class Resource {
 
     private func load(_ path: String, _ query: [String: String], model: AppModel, _ ask: (API) async throws -> Data) async {
         guard let api = model.api else { return }
-        let wanted = path + "?" + query.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+        let wanted = Self.key(path, query)
         let began = Date()
         if wanted != key {
             key = wanted
@@ -53,7 +64,9 @@ final class Resource {
             }
         }
         loading = true
-        defer { if key == wanted { loading = false } }
+        round += 1
+        let mine = round
+        defer { if round == mine { loading = false } }
         do {
             let data = try await ask(api)
             let fresh = try JSON(data: data)
@@ -69,7 +82,8 @@ final class Resource {
         } catch APIError.unauthorized {
             model.expire()
         } catch {
-            guard key == wanted else { return }
+            // Nor does an old failure say anything about a newer answer, or a request that was given up.
+            guard key == wanted, began >= asked, !Task.isCancelled else { return }
             unsupported = Self.isUnknown(error)
             problem = (error as? LocalizedError)?.errorDescription ?? "Serveris atsakė nesuprantamai"
         }

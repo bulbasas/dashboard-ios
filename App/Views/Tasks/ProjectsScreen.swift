@@ -60,7 +60,7 @@ struct ProjectsScreen: View {
         .refreshable { await load() }
         .task(id: center.version) { await load() }
         .sheet(isPresented: $adding) {
-            ProjectEditor(project: nil, kinds: center.features.projects || projects.contains { $0.kind != nil }).environment(center)
+            ProjectEditor(project: nil, kinds: center.features.projects || projects.contains { $0.kind != nil }, known: Set(projects.map(\.id))).environment(center)
         }
     }
 
@@ -73,7 +73,9 @@ struct ProjectsScreen: View {
     }
 
     private func load() async {
+        async let board: Void = center.probe(model: model)
         await answer.load(TaskCalls.projects, model: model)
+        await board
     }
 }
 
@@ -117,6 +119,7 @@ struct ProjectPage: View {
     @State private var answer = Resource()
     @State private var editing = false
     @State private var linking = false
+    @State private var detaching = false
     @State private var adding = false
 
     var body: some View {
@@ -130,9 +133,10 @@ struct ProjectPage: View {
             }
             if let project {
                 Section {
-                    if !tasks.isEmpty {
-                        ProgressView(value: Double(closed.count), total: Double(tasks.count)) {
-                            Text("\(closed.count) iš \(tasks.count) užduočių")
+                    // As the server counts: the cancelled ones are no progress.
+                    if project.total > 0 {
+                        ProgressView(value: Double(project.done), total: Double(project.total)) {
+                            Text("\(project.done) iš \(project.total) užduočių")
                         }
                     }
                     if let kind = project.kind { LabeledContent("Rūšis", value: kind.title) }
@@ -156,10 +160,11 @@ struct ProjectPage: View {
                         Button("Nauja užduotis", systemImage: "plus") { adding = true }
                         Button("Pririšti esamas", systemImage: "link") { linking = true }
                     }
+                    if tasks.count > 1 { Button("Atrišti kelias", systemImage: "folder.badge.minus") { detaching = true } }
                 }
                 if !closed.isEmpty {
                     Section {
-                        DisclosureGroup("Atlikta: \(closed.count)") {
+                        DisclosureGroup("Atlikta ir atšaukta: \(closed.count)") {
                             ForEach(closed) { row($0, closed: true) }
                         }
                     }
@@ -179,7 +184,10 @@ struct ProjectPage: View {
             if let project { ProjectEditor(project: project, kinds: project.kind != nil).environment(center) }
         }
         .sheet(isPresented: $linking) {
-            LinkTasksSheet(project: id).environment(center)
+            LinkTasksSheet(project: id, detaches: false).environment(center)
+        }
+        .sheet(isPresented: $detaching) {
+            LinkTasksSheet(project: id, detaches: true).environment(center)
         }
         .sheet(isPresented: $adding) {
             QuickAddSheet(today: false, project: project).environment(center)
@@ -213,12 +221,13 @@ private extension BoardColumn {
     var isDone: Bool { self == .done }
 }
 
-/// Open tasks of both queues to put into a project, several at once.
+/// Tasks to put into a project or to take out of it, several at once: the open ones of both queues, or the ones it has.
 private struct LinkTasksSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(TaskCenter.self) private var center
     @Environment(\.dismiss) private var dismiss
     let project: Int
+    let detaches: Bool
     @State private var answer = Resource()
     @State private var chosen: Set<Int> = []
     @State private var words = ""
@@ -226,7 +235,7 @@ private struct LinkTasksSheet: View {
     @State private var problem: String?
 
     var body: some View {
-        let all = answer.json["items"].array.compactMap { BoardCard($0, byFolder: true) }.filter { $0.project != project }
+        let all = answer.json[detaches ? "steps" : "items"].array.compactMap { BoardCard($0, byFolder: true) }.filter { detaches || $0.project != project }
         let found = all.filter { card in
             words.isEmpty || [card.title, card.number, card.projectName].contains { $0?.localizedStandardContains(words) == true }
         }
@@ -246,7 +255,7 @@ private struct LinkTasksSheet: View {
                                 .foregroundStyle(chosen.contains(card.id) ? Theme.accent : .secondary)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(card.title).foregroundStyle(Color.primary)
-                                let about = [card.number, card.column.title, card.projectName].compactMap { $0 }.joined(separator: " · ")
+                                let about = [card.number, card.isCancelled ? "Atšaukta" : card.column.title, detaches ? nil : card.projectName].compactMap { $0 }.joined(separator: " · ")
                                 Text(about).font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
@@ -259,38 +268,46 @@ private struct LinkTasksSheet: View {
             }
             .overlay {
                 if found.isEmpty && !answer.json.isNull {
-                    ContentUnavailableView(words.isEmpty ? "Nėra ko pririšti" : "Nieko nerasta", systemImage: "link")
+                    ContentUnavailableView(words.isEmpty ? (detaches ? "Nėra ko atrišti" : "Nėra ko pririšti") : "Nieko nerasta", systemImage: "link")
                 }
             }
             .disabled(busy)
             .searchable(text: $words, placement: .navigationBarDrawer(displayMode: .always), prompt: "Ieškoti")
-            .navigationTitle(chosen.isEmpty ? "Pririšti užduotis" : "Pasirinkta: \(chosen.count)")
+            .navigationTitle(chosen.isEmpty ? (detaches ? "Atrišti užduotis" : "Pririšti užduotis") : "Pasirinkta: \(chosen.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Atšaukti") { dismiss() }.disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Pririšti") { Task { await link() } }.disabled(busy || chosen.isEmpty)
+                    Button(detaches ? "Atrišti" : "Pririšti") { Task { await link() } }.disabled(busy || chosen.isEmpty)
                 }
             }
-            .task { await answer.load(TaskCalls.open(.all), pages: true, model: model) }
+            .task { await load() }
         }
         .interactiveDismissDisabled(busy)
+    }
+
+    private func load() async {
+        if detaches {
+            await answer.load(TaskCalls.project(project), model: model)
+        } else {
+            await answer.load(TaskCalls.open(.all), pages: true, model: model)
+        }
     }
 
     private func link() async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        let result = await center.link(chosen.sorted(), to: project, text: "Pririšta: \(chosen.count)", model: model)
+        let result = await center.link(chosen.sorted(), to: detaches ? nil : project, text: "\(detaches ? "Atrišta" : "Pririšta"): \(chosen.count)", model: model)
         chosen.subtract(result.linked)
         if chosen.isEmpty {
             dismiss()
         } else {
             // What got through is in the project already; the rest stays ticked for another try.
             problem = result.problem
-            await answer.load(TaskCalls.open(.all), pages: true, model: model)
+            await load()
         }
     }
 }
@@ -300,9 +317,20 @@ private struct ProjectEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(TaskCenter.self) private var center
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
     private let id: Int?
-    private let before: ProjectForm
+    private let kinds: Bool
+    /// The projects there were when a new one was begun.
+    private let known: Set<Int>
+    /// As the form was opened: a list that comes meanwhile does not change what counts as typed.
+    @State private var before: ProjectForm
     @State private var form: ProjectForm
+    /// Saved or thrown away: there is no draft to keep any more.
+    @State private var finished = false
+    @State private var opened = false
+    /// The answer about a new project was lost: it may be there already, under this title.
+    @State private var unsure: String?
+    @State private var twin: ProjectInfo?
     @State private var areas = Resource()
     @State private var busy = false
     @State private var problem: String?
@@ -310,10 +338,12 @@ private struct ProjectEditor: View {
     /// Too many active projects: one of these has to give way.
     @State private var crowded: Refusal?
 
-    init(project: ProjectInfo?, kinds: Bool) {
+    init(project: ProjectInfo?, kinds: Bool, known: Set<Int> = []) {
         let form = project.map { ProjectForm($0) } ?? ProjectForm(kinds: kinds)
         id = project?.id
-        before = form
+        self.kinds = kinds
+        self.known = known
+        _before = State(initialValue: form)
         _form = State(initialValue: form)
     }
 
@@ -326,7 +356,7 @@ private struct ProjectEditor: View {
                 Section {
                     TextField("Kas bus padaryta?", text: $form.title, axis: .vertical).font(.headline).lineLimit(1...4)
                     if form.kind != nil {
-                        Picker("Rūšis", selection: $form.kind) {
+                        Picker("Rūšis", selection: Binding(get: { form.kind }, set: { choose($0) })) {
                             ForEach(ProjectKind.allCases, id: \.self) { Text($0.title).tag(ProjectKind?.some($0)) }
                         }
                         .pickerStyle(.segmented)
@@ -382,10 +412,6 @@ private struct ProjectEditor: View {
                 }
             }
             .disabled(busy)
-            // A program is under way from the start.
-            .onChange(of: form.kind) { _, now in
-                if id == nil { form.status = now == .program ? .active : .plan }
-            }
             .navigationTitle(id == nil ? "Naujas projektas" : "Projektas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -400,7 +426,18 @@ private struct ProjectEditor: View {
                 }
             }
             .task { await areas.load("/api/tasks/areas", model: model) }
-            .askToDiscard($leaving) { dismiss() }
+            .onAppear { restore() }
+            .askToDiscard($leaving, keep: later, discard: { discard() })
+            .confirmationDialog("Toks projektas jau sukurtas", isPresented: Binding(get: { twin != nil }, set: { if !$0 { twin = nil } }), titleVisibility: .visible) {
+                Button("Palikti sukurtą") { discard() }
+                Button("Kurti dar vieną") {
+                    unsure = nil
+                    Task { await save() }
+                }
+                Button("Atšaukti", role: .cancel) {}
+            } message: {
+                Text("Ankstesnis bandymas pavyko, tik atsakymas nepasiekė telefono. Ką parašei po jo, sukurtame projekte nėra.")
+            }
             .confirmationDialog("Kurį pristabdyti?", isPresented: Binding(get: { crowded != nil }, set: { if !$0 { crowded = nil } }), titleVisibility: .visible, presenting: crowded) { refusal in
                 ForEach(refusal.choices.filter { $0.id != id }) { choice in
                     Button(choice.title) { Task { await save(pausing: choice.id) } }
@@ -411,6 +448,57 @@ private struct ProjectEditor: View {
             }
         }
         .interactiveDismissDisabled(dirty || busy)
+        .task(id: form) {
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { keep() }
+        }
+        .onChange(of: scene) { _, now in
+            if now != .active { keep() }
+        }
+        .onDisappear { keep() }
+    }
+
+    /// A new program is under way from the start, a new goal begins as a plan.
+    private func choose(_ kind: ProjectKind?) {
+        form.kind = kind
+        guard id == nil else { return }
+        if kind == .program && form.status == .plan { form.status = .active }
+        if kind == .goal && form.status == .active { form.status = .plan }
+    }
+
+    /// What was not sent last time, over the project as it is now.
+    private func restore() {
+        guard !opened else { return }
+        opened = true
+        guard let old = Drafts.projects.first(where: { $0.id == id }) else { return }
+        form = old.form.rebased(from: old.before, onto: before)
+        if !kinds { form.kind = nil }
+    }
+
+    private func keep() {
+        let others = Drafts.projects.filter { $0.id != id }
+        switch DraftStep.next(opened: opened, finished: finished, changed: dirty) {
+        case .keep: Drafts.projects = others + [ProjectDraft(id: id, before: before, form: form)]
+        case .drop: Drafts.projects = others
+        case .wait: break
+        }
+    }
+
+    private func forget() {
+        finished = true
+        Drafts.projects = Drafts.projects.filter { $0.id != id }
+    }
+
+    /// Closes and leaves the form for another time.
+    private func later() {
+        keep()
+        dismiss()
+    }
+
+    private func discard() {
+        forget()
+        if twin != nil || unsure != nil { center.changed() }
+        dismiss()
     }
 
     /// The areas, and the one the project has when it is not among them.
@@ -428,12 +516,31 @@ private struct ProjectEditor: View {
         }
         var fields = id == nil ? form.created() : form.changes(from: before)
         if fields.object.isEmpty {
+            forget()
             dismiss()
             return
         }
         if let pausing { fields = fields.merging(.object(["pause_id": .number(Double(pausing))])) }
         busy = true
         defer { busy = false }
+        // An expired sign-in closes everything: what was typed is on the disk by then.
+        keep()
+        do {
+            if let title = unsure {
+                let list = ProjectInfo.list(try await api.run(TaskCalls.projects))
+                if let same = list.first(where: { $0.title == title && !known.contains($0.id) }) {
+                    twin = same
+                    return
+                }
+                unsure = nil
+            }
+        } catch APIError.unauthorized {
+            model.expire()
+            return
+        } catch {
+            problem = TaskCenter.words(error)
+            return
+        }
         do {
             let answer = try await api.run(id.map { TaskCalls.changeProject($0, fields) } ?? TaskCalls.addProject(fields))
             var said = id == nil ? "Sukurta: \(form.title)" : "Išsaugota: \(form.title)"
@@ -441,11 +548,16 @@ private struct ProjectEditor: View {
             if let left = answer["notices"].array.first(where: { $0["code"].string == "open_steps" })?["count"].int { said = "Projekte liko atvirų užduočių: \(left)" }
             center.say(said, undo: answer["undo_id"].string)
             center.changed()
+            forget()
             dismiss()
         } catch APIError.unauthorized {
             model.expire()
         } catch {
             problem = TaskCenter.words(error)
+            if id == nil {
+                // Only a refusal in the words of the server means that nothing was written.
+                if case APIError.refused = error { unsure = nil } else { unsure = fields["title"].string }
+            }
             // A new project cannot make room by itself: it may begin as a plan.
             if id != nil, case APIError.refused(let refusal) = error, refusal.code.hasPrefix("limit_"), !refusal.choices.isEmpty { crowded = refusal }
         }

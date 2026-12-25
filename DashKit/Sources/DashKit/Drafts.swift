@@ -152,6 +152,21 @@ public struct HiddenRows: Equatable, Sendable {
     }
 }
 
+/// The form of a project that was not sent yet: a new one, or the changes of a saved one.
+public struct ProjectDraft: Codable, Equatable, Sendable {
+    /// None for a new project.
+    public var id: Int?
+    /// The project when the change was begun.
+    public var before: ProjectForm
+    public var form: ProjectForm
+
+    public init(id: Int?, before: ProjectForm, form: ProjectForm) {
+        self.id = id
+        self.before = before
+        self.form = form
+    }
+}
+
 /// A new task that was typed and not sent yet.
 public struct TaskDraft: Codable, Equatable, Sendable {
     public var text: String
