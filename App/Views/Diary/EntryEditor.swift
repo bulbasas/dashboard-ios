@@ -95,11 +95,7 @@ struct EntryEditor: View {
     var body: some View {
         NavigationStack {
             titled
-                .askToDiscard($leaving, message: uploading > 0 ? Self.uploadingText : Self.unsavedText, keep: uploading > 0 ? nil : later, discard: {
-                    finished = true
-                    Drafts.diary.drop(draft)
-                    dismiss()
-                })
+                .askToDiscard($leaving, message: question, keep: waits, discard: { discard() })
         }
         .interactiveDismissDisabled(dirty || busy)
         // The draft goes to the disk when the typing stops, when the app leaves the screen and when the editor closes.
@@ -110,7 +106,21 @@ struct EntryEditor: View {
         .onChange(of: scene) { _, now in
             if now != .active { keep() }
         }
-        .onDisappear(perform: keep)
+        .onDisappear { keep() }
+    }
+
+    private var question: String { uploading > 0 ? Self.uploadingText : Self.unsavedText }
+
+    /// Pictures on their way are not in a draft yet, so then it cannot wait.
+    private var waits: (@MainActor () -> Void)? {
+        if uploading > 0 { return nil }
+        return { later() }
+    }
+
+    private func discard() {
+        finished = true
+        Drafts.diary.drop(draft)
+        dismiss()
     }
 
     private static let unsavedText = "Tai, kas parašyta, dar neišsaugota."
