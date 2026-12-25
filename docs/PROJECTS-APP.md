@@ -1,0 +1,30 @@
+# Projects and the board in the app
+
+Everything the app asks and how the answers are read is in `DashKit/Sources/DashKit/ProjectsAPI.swift`; the columns, the moves and the filter are in `Board.swift`. Both are tested without an iPhone.
+
+## Which server can what
+
+| | Server with the projects contract | Older server |
+|---|---|---|
+| Board | `GET /api/tasks/board` | the lists `view=all` and `view=archive`, put into columns on the phone |
+| Move | `POST /api/tasks/:id/move` with `from` and `updated_at` | `PATCH /api/tasks/:id`: a change made elsewhere is not noticed |
+| Link many | `POST /api/tasks/link`, one undo | one `PATCH` per task, the undo takes them back one by one |
+| Columns of the Claude queue | all seven | without ideas and analysis, unless the overview counts them |
+| Kind and aliases of a project | shown and changed | hidden, never sent |
+| Tasks of Claude without a link | in no project | named after their folder, only for the filter |
+
+The app tries the new address first. "No such address" (404 without a code, 405) or a refused word in a question (400 `validation`) means an older server. Nothing has been written at that point, so the older way is safe to take.
+Without the queue of Claude or without projects the screen says that the server has to be updated.
+
+## Moves
+
+A card stands in the new column at once. When the server says no, it goes back, the reason is shown and the lists come anew. While the server has not answered, the card does not move again. The next move starts from the task the server gave back, not from the list.
+"Laukiama" asks what is waited for, "Atlikta" asks for the result, which may stay empty. Over the limit of tasks being done, the app asks which one to put back.
+
+## Not there yet
+
+Asked of the server:
+- `limit_focus` is missing in the error table of the contract, but a closed task that was a main one of today can meet it when it is reopened. `move` takes no `focus`, so the app then sends a plain `PATCH` with `focus: false` and without the check for a stale card. A `focus` field in `move` would close that gap.
+- `POST /api/tasks/projects` over the limit of active goals cannot take a `pause_id`; the app only says so and the project can begin as a plan.
+
+Left out of the app for now: drafts of a project on the disk (closing the form asks first), moves without a connection, choosing tasks while a project is being created (`task_ids`).

@@ -75,6 +75,7 @@ final class AppModel {
         DiskCache.answers.clear()
         DiskCache.images.clear()
         ImageStore.forgetAll()
+        BoardChoice.forget()
         tab = .today
         api = nil
     }

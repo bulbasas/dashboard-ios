@@ -50,10 +50,10 @@ enum TaskList: String, CaseIterable, Identifiable {
     }
 }
 
-/// The three faces of the tasks: the day, the wheel of the areas of life, the lists.
+/// The faces of the tasks: the day, the board, the wheel of the areas of life, the lists.
 struct TasksScreen: View {
     private enum Mode: String, CaseIterable {
-        case day = "Diena", wheel = "Ratas", lists = "Sąrašai"
+        case day = "Diena", board = "Lenta", wheel = "Ratas", lists = "Sąrašai"
     }
 
     @Environment(AppModel.self) private var model
@@ -67,6 +67,7 @@ struct TasksScreen: View {
             Group {
                 switch mode {
                 case .day: DayBoard()
+                case .board: BoardScreen()
                 case .wheel: WheelScreen { area in addArea = area; adding = true }
                 case .lists: ListsScreen()
                 }
@@ -79,7 +80,7 @@ struct TasksScreen: View {
                         ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 280)
+                    .frame(maxWidth: 300)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Nauja užduotis", systemImage: "plus") { addArea = nil; adding = true }
@@ -267,21 +268,17 @@ struct ListsScreen: View {
                     }
                 }
             }
-            let projectList = projects.json["items"].array
-            if !projectList.isEmpty {
-                Section("Projektai") {
-                    ForEach(Array(projectList.enumerated()), id: \.offset) { _, project in
-                        NavigationLink {
-                            ProjectView(id: project["id"].int ?? 0, title: project["title"].string ?? "")
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(project["title"].string ?? "")
-                                Text([project["area_name"].string, ProjectView.status(project["status"].string), project["due"].string.map { "iki \($0)" }]
-                                    .compactMap { $0 }.joined(separator: " · "))
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+            Section("Projektai") {
+                NavigationLink {
+                    ProjectsScreen()
+                } label: {
+                    Label { Text("Visi projektai") } icon: { Image(systemName: "folder").foregroundStyle(Theme.accent) }
+                }
+                ForEach(ProjectInfo.list(projects.json).filter { $0.status == .active }) { project in
+                    NavigationLink {
+                        ProjectPage(id: project.id, title: project.title)
+                    } label: {
+                        ProjectRow(project: project)
                     }
                 }
             }
@@ -296,8 +293,9 @@ struct ListsScreen: View {
     private func load() async {
         async let a: Void = overview.load("/api/tasks/overview", model: model)
         async let b: Void = areas.load("/api/tasks/areas", model: model)
-        async let c: Void = projects.load("/api/tasks/projects", ["status": "open"], model: model)
+        async let c: Void = projects.load(TaskCalls.projects, model: model)
         _ = await (a, b, c)
+        if !overview.json.isNull { center.learn(overview: overview.json) }
     }
 }
 
@@ -349,65 +347,6 @@ struct TaskListView: View {
     private func load() async {
         await center.refresh([answer]) {
             await answer.load("/api/tasks", query.merging(["limit": "200"]) { a, _ in a }, model: model)
-        }
-    }
-}
-
-/// A project: what it is for and its steps.
-struct ProjectView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(TaskCenter.self) private var center
-    let id: Int
-    let title: String
-    @State private var answer = Resource()
-
-    static func status(_ code: String?) -> String? {
-        switch code {
-        case "idea": return "idėja"
-        case "plan": return "planas"
-        case "active": return "vykdomas"
-        case "paused": return "sustabdytas"
-        case "done": return "baigtas"
-        case "cancelled": return "atšauktas"
-        default: return nil
-        }
-    }
-
-    var body: some View {
-        let project = answer.json["project"]
-        let steps = answer.json["steps"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) }
-        let open = steps.filter { $0.json["closed_at"].string == nil }
-        List {
-            if answer.problem != nil || (answer.json.isNull && answer.loading) {
-                Freshness(resource: answer).listRowBackground(Color.clear)
-            }
-            if !project.isNull {
-                Section {
-                    if !steps.isEmpty {
-                        ProgressView(value: Double(steps.count - open.count), total: Double(steps.count)) {
-                            Text("\(steps.count - open.count) iš \(steps.count) žingsnių")
-                        }
-                    }
-                    if let outcome = project["outcome"].string { LabeledContent("Rezultatas", value: outcome) }
-                    if let why = project["why"].string { LabeledContent("Kodėl", value: why) }
-                    if let due = project["due"].string { LabeledContent("Terminas", value: due) }
-                    if let status = Self.status(project["status"].string) { LabeledContent("Būsena", value: status) }
-                }
-                Section("Žingsniai") {
-                    ForEach(open) { TaskRow(item: $0, showArea: false) }
-                    ForEach(steps.filter { $0.json["closed_at"].string != nil }) { TaskRow(item: $0, showArea: false, closed: true) }
-                }
-            }
-        }
-        .page()
-        .navigationTitle(title)
-        .refreshable { await load() }
-        .task(id: center.version) { await load() }
-    }
-
-    private func load() async {
-        await center.refresh([answer]) {
-            await answer.load("/api/tasks/projects/\(id)", model: model)
         }
     }
 }

@@ -25,6 +25,8 @@ struct QuickAddSheet: View {
     @State private var text = ""
     @State private var today: Bool
     @State private var area: String?
+    @State private var project: Int?
+    @State private var projectTitle: String?
     @State private var areas = Resource()
     @State private var busy = false
     @State private var problem: String?
@@ -36,13 +38,15 @@ struct QuickAddSheet: View {
     @Environment(\.scenePhase) private var scene
     @FocusState private var typing: Bool
 
-    init(today: Bool, area: String? = nil) {
+    init(today: Bool, area: String? = nil, project: ProjectInfo? = nil) {
         _today = State(initialValue: today)
         _area = State(initialValue: area)
+        _project = State(initialValue: project?.id)
+        _projectTitle = State(initialValue: project?.title)
     }
 
     private var choices: [AreaChoice] { AreaChoice.list(areas.json) }
-    private var draft: TaskDraft { TaskDraft(text: text, today: today, area: area, day: begun) }
+    private var draft: TaskDraft { TaskDraft(text: text, today: today, area: area, day: begun, project: project, projectTitle: projectTitle) }
     private var dirty: Bool { !draft.isEmpty }
 
     private var parsed: QuickTask {
@@ -109,6 +113,11 @@ struct QuickAddSheet: View {
                 HStack(spacing: 8) {
                     Toggle(isOn: $today) { Label("Šiandien", systemImage: "sun.max") }
                         .toggleStyle(.button)
+                    if project != nil, let projectTitle {
+                        Toggle(isOn: Binding(get: { true }, set: { if !$0 { project = nil } })) { Label(projectTitle, systemImage: "folder") }
+                            .toggleStyle(.button)
+                            .accessibilityHint("Palietus nuimamas projektas")
+                    }
                     ForEach(choices) { choice in
                         Toggle(isOn: Binding(get: { area == choice.code }, set: { area = $0 ? choice.code : nil })) {
                             Text("\(choice.emoji) \(choice.name)")
@@ -146,6 +155,10 @@ struct QuickAddSheet: View {
         today = old.today
         begun = old.day
         if area == nil { area = old.area }
+        if project == nil {
+            project = old.project
+            projectTitle = old.projectTitle
+        }
     }
 
     /// Says that the days in the words are counted from the day of the draft.
@@ -198,10 +211,11 @@ struct QuickAddSheet: View {
         if let time = task.time { body["when_time"] = time }
         if let due = task.due { body["due"] = due }
         if let area = task.area { body["area"] = area }
+        if let project { body["project"] = project }
         if let priority = task.priority { body["priority"] = priority }
         if let estimate = task.estimate { body["estimate_min"] = estimate }
-        // A task with a day or an area is clear enough to skip the inbox.
-        if task.when != nil || task.due != nil || task.area != nil { body["status"] = "todo" }
+        // A task with a day, an area or a project is clear enough to skip the inbox.
+        if task.when != nil || task.due != nil || task.area != nil || project != nil { body["status"] = "todo" }
         do {
             let answer = try await api.send("POST", "/api/tasks", body: ["tasks": [body], "source": "manual"])
             if answer["created"].array.isEmpty, !answer["skipped"].array.isEmpty {
@@ -228,6 +242,7 @@ struct TaskDetailSheet: View {
 
     @State private var loaded: JSON = .null
     @State private var areas = Resource()
+    @State private var projects = Resource()
     @State private var problem: String?
     @State private var busy = false
 
@@ -235,6 +250,8 @@ struct TaskDetailSheet: View {
     @State private var status = "inbox"
     @State private var focus = false
     @State private var area = ""
+    /// 0: in no project.
+    @State private var project = 0
     @State private var priority = 3
     @State private var hasWhen = false
     @State private var when = Date()
@@ -269,10 +286,17 @@ struct TaskDetailSheet: View {
         var done: Bool
     }
 
-    private static let statuses = [("inbox", "Gautieji"), ("todo", "Daryti"), ("doing", "Daroma"), ("waiting", "Laukiama"), ("someday", "Kada nors")]
+    /// The statuses such a task may have, and always the one it has.
+    private var statuses: [(String, String)] {
+        let own = loaded["status"].string
+        let columns = BoardColumn.of(isClaude ? .claude : .me, center.features)
+        return BoardColumn.allCases.filter { $0 != .done && (columns.contains($0) || $0.rawValue == own) }
+            .map { ($0.rawValue, $0 == .someday && !isClaude ? "Kada nors" : $0.title) }
+    }
     private static let repeats = [("", "Nesikartoja"), ("daily", "Kasdien"), ("weekdays", "Darbo dienomis"), ("weekly", "Kas savaitę"), ("monthly", "Kas mėnesį"), ("yearly", "Kasmet")]
     private static let energies = [("", "–"), ("low", "Maža"), ("medium", "Vidutinė"), ("high", "Didelė")]
 
+    private var isClaude: Bool { loaded["queue"].string == "claude" }
     private var closed: Bool { loaded["closed_at"].string != nil }
     private var dirty: Bool { edit != nil }
 
@@ -324,7 +348,7 @@ struct TaskDetailSheet: View {
             }
         }
         .disabled(busy)
-        .navigationTitle("Užduotis")
+        .navigationTitle(isClaude ? loaded["board_id"].string ?? "Claude" : "Užduotis")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -383,8 +407,14 @@ struct TaskDetailSheet: View {
 
     /// The fields of a change under the names a task has them.
     private static func shown(_ changes: Data) -> JSON {
-        guard let fields = try? JSON(data: changes) else { return .null }
-        return fields["focus"].isNull ? fields : fields.merging(.object(["in_focus": fields["focus"]]))
+        guard var fields = (try? JSON(data: changes))?.object else { return .null }
+        if let focus = fields["focus"] { fields["in_focus"] = focus }
+        // The change names the project by its number, the task has the number elsewhere and the name here.
+        if let project = fields.removeValue(forKey: "project") {
+            fields["project_id"] = project
+            fields["project"] = JSON.null
+        }
+        return .object(fields)
     }
 
     @ViewBuilder private var fields: some View {
@@ -394,14 +424,15 @@ struct TaskDetailSheet: View {
                 LabeledContent("Būsena", value: loaded["status"].string == "cancelled" ? "Atšaukta" : "Atlikta")
             } else {
                 Picker("Būsena", selection: $status) {
-                    ForEach(Self.statuses, id: \.0) { Text($0.1).tag($0.0) }
+                    ForEach(statuses, id: \.0) { Text($0.1).tag($0.0) }
                 }
                 if status == "waiting" { TextField("Ko laukiama?", text: $waitingOn) }
-                Toggle(isOn: $focus) { Label("Svarbiausia šiandien", systemImage: "star.fill") }.tint(Theme.amber)
+                if !isClaude { Toggle(isOn: $focus) { Label("Svarbiausia šiandien", systemImage: "star.fill") }.tint(Theme.amber) }
             }
         } footer: {
             if let problem { Text(problem).foregroundStyle(.red) }
         }
+        if isClaude { claude }
         Section("Kada") {
             Toggle("Daryti dieną", isOn: $hasWhen.animation())
             if hasWhen {
@@ -427,6 +458,7 @@ struct TaskDetailSheet: View {
                 Text("P1").tag(1)
                 Text("P2").tag(2)
                 Text("P3").tag(3)
+                if isClaude { Text("P4").tag(4) }
             }
             .pickerStyle(.segmented)
             Picker("Trukmė", selection: $estimate) {
@@ -441,7 +473,10 @@ struct TaskDetailSheet: View {
             Picker("Energija", selection: $energy) {
                 ForEach(Self.energies, id: \.0) { Text($0.1).tag($0.0) }
             }
-            if let project = loaded["project"].string { LabeledContent("Projektas", value: project) }
+            Picker("Projektas", selection: $project) {
+                Text("Be projekto").tag(0)
+                ForEach(projectChoices) { Text($0.title).tag($0.id) }
+            }
         }
         .disabled(closed)
         Section("Žingsniai") {
@@ -494,8 +529,46 @@ struct TaskDetailSheet: View {
         }
     }
 
+    /// The open projects and the one the task is in.
+    private var projectChoices: [ProjectOption] {
+        let own = loaded["project_id"].int
+        var list = ProjectInfo.list(projects.json).filter { !$0.status.isClosed || $0.id == own || $0.id == project }.map { ProjectOption(id: $0.id, title: $0.title) }
+        for id in [own, project == 0 ? nil : project].compactMap({ $0 }) where !list.contains(where: { $0.id == id }) {
+            list.append(ProjectOption(id: id, title: id == own ? loaded["project"].string ?? "Projektas #\(id)" : "Projektas #\(id)"))
+        }
+        return list
+    }
+
+    private struct ProjectOption: Identifiable {
+        let id: Int
+        let title: String
+    }
+
+    /// What only a task of Claude has: where it is done, by which session, what came out.
+    @ViewBuilder private var claude: some View {
+        let card = BoardCard(loaded)
+        Section("Claude Code") {
+            if card?.waitsOwner == true {
+                Label("Laukia tavęs", systemImage: "person.fill.questionmark").foregroundStyle(.orange)
+            }
+            if let folder = loaded["folder"].string { LabeledContent("Aplankas", value: folder).textSelection(.enabled) }
+            if let url = card?.session {
+                Link(destination: url) { Label("Atidaryti sesiją\(card?.sessionName.map { " \($0)" } ?? "")", systemImage: "arrow.up.right.square") }
+            } else if let name = card?.sessionName {
+                LabeledContent("Sesija", value: name)
+            }
+            if let result = card?.result {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Rezultatas").font(.footnote).foregroundStyle(.secondary)
+                    Text(result).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
     private func load() async {
         guard let api = model.api else { return }
+        async let known: Void = projects.load(TaskCalls.projects, model: model)
         async let list: Void = areas.load("/api/tasks/areas", model: model)
         do {
             let task = try JSON(data: try await api.get("/api/tasks/\(id)"))["task"]
@@ -508,7 +581,7 @@ struct TaskDetailSheet: View {
         } catch {
             problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko atidaryti"
         }
-        await list
+        _ = await (list, known)
     }
 
     /// Fills the form.
@@ -517,7 +590,8 @@ struct TaskDetailSheet: View {
         status = task["status"].string ?? "inbox"
         focus = task["in_focus"].bool
         area = task["area"].string ?? ""
-        priority = min(task["priority"].int ?? 3, 3)
+        project = task["project_id"].int ?? 0
+        priority = task["priority"].int ?? 3
         let day = task["when"].string.flatMap { Day.date($0) }
         hasWhen = day != nil
         when = day ?? Date()
@@ -559,7 +633,8 @@ struct TaskDetailSheet: View {
         put("waiting_on", status == "waiting" ? waitingOn : (was["waiting_on"].string ?? ""), was["waiting_on"].string)
         if focus != was["in_focus"].bool { fields["focus"] = focus }
         put("area", area, was["area"].string)
-        if priority != min(was["priority"].int ?? 3, 3) { fields["priority"] = priority }
+        if project != (was["project_id"].int ?? 0) { fields["project"] = project == 0 ? NSNull() : project }
+        if priority != (was["priority"].int ?? 3) { fields["priority"] = priority }
         put("when", hasWhen ? Day.string(when) : "", was["when"].string)
         let clock = Calendar.current.dateComponents([.hour, .minute], from: when)
         let time = hasWhen && hasTime ? String(format: "%02d:%02d", clock.hour ?? 0, clock.minute ?? 0) : ""

@@ -1,0 +1,453 @@
+import DashKit
+import SwiftUI
+
+/// All the projects by how far they are.
+struct ProjectsScreen: View {
+    @Environment(AppModel.self) private var model
+    @Environment(TaskCenter.self) private var center
+    @State private var answer = Resource()
+    @State private var adding = false
+
+    var body: some View {
+        let projects = ProjectInfo.list(answer.json)
+        let closed = projects.filter(\.status.isClosed)
+        List {
+            if !answer.unsupported, answer.problem != nil || (answer.json.isNull && answer.loading) {
+                Freshness(resource: answer).listRowBackground(Color.clear)
+            }
+            let programs = projects.filter { $0.kind == .program && !$0.status.isClosed }
+            if !programs.isEmpty {
+                Section("Programos") {
+                    ForEach(programs) { row($0) }
+                }
+            }
+            ForEach(ProjectStatus.allCases.filter { !$0.isClosed }, id: \.self) { status in
+                let list = projects.filter { $0.status == status && $0.kind != .program }
+                if !list.isEmpty {
+                    Section(status.group) {
+                        ForEach(list) { row($0) }
+                    }
+                }
+            }
+            if !closed.isEmpty {
+                Section {
+                    DisclosureGroup("Baigti ir atšaukti: \(closed.count)") {
+                        ForEach(closed) { row($0) }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if answer.unsupported {
+                ContentUnavailableView("Šis serveris projektų dar nepalaiko", systemImage: "folder", description: Text("Projektai atsiras, kai serveris bus atnaujintas."))
+            } else if projects.isEmpty && !answer.json.isNull {
+                ContentUnavailableView {
+                    Label("Projektų dar nėra", systemImage: "folder")
+                } description: {
+                    Text("Projektas sujungia užduotis, kurios veda į vieną rezultatą.")
+                } actions: {
+                    Button("Naujas projektas") { adding = true }.buttonStyle(.glass)
+                }
+            }
+        }
+        .page()
+        .navigationTitle("Projektai")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Naujas projektas", systemImage: "folder.badge.plus") { adding = true }.disabled(answer.unsupported)
+            }
+        }
+        .refreshable { await load() }
+        .task(id: center.version) { await load() }
+        .sheet(isPresented: $adding) {
+            ProjectEditor(project: nil, kinds: center.features.projects || projects.contains { $0.kind != nil }).environment(center)
+        }
+    }
+
+    private func row(_ project: ProjectInfo) -> some View {
+        NavigationLink {
+            ProjectPage(id: project.id, title: project.title)
+        } label: {
+            ProjectRow(project: project)
+        }
+    }
+
+    private func load() async {
+        await answer.load(TaskCalls.projects, model: model)
+    }
+}
+
+/// A project in a list: how much of it is done and what comes next.
+struct ProjectRow: View {
+    let project: ProjectInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(project.title)
+            let about = [project.kind == .program && project.status != .active ? project.status.title : nil, project.areaName.map { [project.areaEmoji, $0].compactMap { $0 }.joined(separator: " ") }, project.due.map { "iki \(TaskItem.short($0))" }]
+                .compactMap { $0 }.joined(separator: " · ")
+            if !about.isEmpty { Text(about).font(.footnote).foregroundStyle(.secondary) }
+            if project.total > 0 {
+                ProgressView(value: Double(project.done), total: Double(project.total)) {
+                    Text("\(project.done) iš \(project.total)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            if project.waitsOwner > 0 {
+                Label("Laukia tavęs: \(project.waitsOwner)", systemImage: "person.fill.questionmark").font(.footnote).foregroundStyle(.orange)
+            }
+            if !project.status.isClosed {
+                if let next = project.nextStep {
+                    Text("Toliau: \(next)").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                } else if project.status == .active && project.kind != .program {
+                    Text("Nėra kito žingsnio").font(.footnote).foregroundStyle(.orange)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A project: what it is for and its tasks, the owner's and the ones of Claude.
+struct ProjectPage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(TaskCenter.self) private var center
+    let id: Int
+    let title: String
+    @State private var answer = Resource()
+    @State private var editing = false
+    @State private var linking = false
+    @State private var adding = false
+
+    var body: some View {
+        let project = ProjectInfo(answer.json["project"])
+        let tasks = answer.json["steps"].array.compactMap(TaskItem.init).filter { !center.hides($0.id) }
+        let open = tasks.filter { !BoardColumn(status: $0.status).isDone }
+        let closed = tasks.filter { BoardColumn(status: $0.status).isDone }
+        List {
+            if answer.problem != nil || (answer.json.isNull && answer.loading) {
+                Freshness(resource: answer).listRowBackground(Color.clear)
+            }
+            if let project {
+                Section {
+                    if !tasks.isEmpty {
+                        ProgressView(value: Double(closed.count), total: Double(tasks.count)) {
+                            Text("\(closed.count) iš \(tasks.count) užduočių")
+                        }
+                    }
+                    if let kind = project.kind { LabeledContent("Rūšis", value: kind.title) }
+                    LabeledContent("Būsena", value: project.status.title)
+                    if let area = project.areaName { LabeledContent("Sritis", value: [project.areaEmoji, area].compactMap { $0 }.joined(separator: " ")) }
+                    if let due = project.due { LabeledContent("Terminas", value: due) }
+                    if let outcome = project.outcome { words("Rezultatas", outcome) }
+                    if let why = project.why { words("Kodėl", why) }
+                    if let notes = project.notes { words("Pastabos", notes) }
+                    if !project.aliases.isEmpty { words("Claude aplankai ir vardai", project.aliases.joined(separator: "\n")) }
+                    NavigationLink {
+                        ProjectBoard(id: id, title: project.title)
+                    } label: {
+                        Label("Lenta", systemImage: "rectangle.split.3x1")
+                    }
+                }
+                Section("Užduotys") {
+                    ForEach(open) { row($0, closed: false) }
+                    // A closed project takes no tasks until it is opened again.
+                    if !project.status.isClosed {
+                        Button("Nauja užduotis", systemImage: "plus") { adding = true }
+                        Button("Pririšti esamas", systemImage: "link") { linking = true }
+                    }
+                }
+                if !closed.isEmpty {
+                    Section {
+                        DisclosureGroup("Atlikta: \(closed.count)") {
+                            ForEach(closed) { row($0, closed: true) }
+                        }
+                    }
+                }
+            }
+        }
+        .page()
+        .navigationTitle(project?.title ?? title)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Keisti", systemImage: "square.and.pencil") { editing = true }.disabled(project == nil)
+            }
+        }
+        .refreshable { await load() }
+        .task(id: center.version) { await load() }
+        .sheet(isPresented: $editing) {
+            if let project { ProjectEditor(project: project, kinds: project.kind != nil).environment(center) }
+        }
+        .sheet(isPresented: $linking) {
+            LinkTasksSheet(project: id).environment(center)
+        }
+        .sheet(isPresented: $adding) {
+            QuickAddSheet(today: false, project: project).environment(center)
+        }
+    }
+
+    private func words(_ name: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.footnote).foregroundStyle(.secondary)
+            Text(text).textSelection(.enabled)
+        }
+    }
+
+    private func row(_ item: TaskItem, closed: Bool) -> some View {
+        TaskRow(item: item, showArea: false, closed: closed, detach: {
+            Task {
+                let result = await center.link([item.id], to: nil, text: "Atrišta: \(item.title)", hide: true, model: model)
+                if let problem = result.problem { center.problem = problem }
+            }
+        })
+    }
+
+    private func load() async {
+        await center.refresh([answer]) {
+            await answer.load(TaskCalls.project(id), model: model)
+        }
+    }
+}
+
+private extension BoardColumn {
+    var isDone: Bool { self == .done }
+}
+
+/// Open tasks of both queues to put into a project, several at once.
+private struct LinkTasksSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(TaskCenter.self) private var center
+    @Environment(\.dismiss) private var dismiss
+    let project: Int
+    @State private var answer = Resource()
+    @State private var chosen: Set<Int> = []
+    @State private var words = ""
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        let all = answer.json["items"].array.compactMap { BoardCard($0, byFolder: true) }.filter { $0.project != project }
+        let found = all.filter { card in
+            words.isEmpty || [card.title, card.number, card.projectName].contains { $0?.localizedStandardContains(words) == true }
+        }
+        NavigationStack {
+            List {
+                if let problem { Text(problem).foregroundStyle(.red) }
+                if answer.problem != nil || (answer.json.isNull && answer.loading) {
+                    Freshness(resource: answer).listRowBackground(Color.clear)
+                }
+                ForEach(found) { card in
+                    Button {
+                        if chosen.remove(card.id) == nil { chosen.insert(card.id) }
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: chosen.contains(card.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(chosen.contains(card.id) ? Theme.accent : .secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(card.title).foregroundStyle(Color.primary)
+                                let about = [card.number, card.column.title, card.projectName].compactMap { $0 }.joined(separator: " · ")
+                                Text(about).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(chosen.contains(card.id) ? .isSelected : [])
+                }
+            }
+            .overlay {
+                if found.isEmpty && !answer.json.isNull {
+                    ContentUnavailableView(words.isEmpty ? "Nėra ko pririšti" : "Nieko nerasta", systemImage: "link")
+                }
+            }
+            .disabled(busy)
+            .searchable(text: $words, placement: .navigationBarDrawer(displayMode: .always), prompt: "Ieškoti")
+            .navigationTitle(chosen.isEmpty ? "Pririšti užduotis" : "Pasirinkta: \(chosen.count)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Atšaukti") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Pririšti") { Task { await link() } }.disabled(busy || chosen.isEmpty)
+                }
+            }
+            .task { await answer.load(TaskCalls.open(.all), pages: true, model: model) }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func link() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let result = await center.link(chosen.sorted(), to: project, text: "Pririšta: \(chosen.count)", model: model)
+        chosen.subtract(result.linked)
+        if chosen.isEmpty {
+            dismiss()
+        } else {
+            // What got through is in the project already; the rest stays ticked for another try.
+            problem = result.problem
+            await answer.load(TaskCalls.open(.all), pages: true, model: model)
+        }
+    }
+}
+
+/// A new project, or the changes of a saved one.
+private struct ProjectEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(TaskCenter.self) private var center
+    @Environment(\.dismiss) private var dismiss
+    private let id: Int?
+    private let before: ProjectForm
+    @State private var form: ProjectForm
+    @State private var areas = Resource()
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var leaving = false
+    /// Too many active projects: one of these has to give way.
+    @State private var crowded: Refusal?
+
+    init(project: ProjectInfo?, kinds: Bool) {
+        let form = project.map { ProjectForm($0) } ?? ProjectForm(kinds: kinds)
+        id = project?.id
+        before = form
+        _form = State(initialValue: form)
+    }
+
+    private var statuses: [ProjectStatus] { id == nil ? ProjectForm.beginnings : ProjectForm.choices(from: before.status) }
+    private var dirty: Bool { form != before }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Kas bus padaryta?", text: $form.title, axis: .vertical).font(.headline).lineLimit(1...4)
+                    if form.kind != nil {
+                        Picker("Rūšis", selection: $form.kind) {
+                            ForEach(ProjectKind.allCases, id: \.self) { Text($0.title).tag(ProjectKind?.some($0)) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    Picker("Būsena", selection: $form.status) {
+                        ForEach(statuses, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    if form.status.isClosed && form.status != before.status {
+                        TextField(form.status == .cancelled ? "Kodėl atšaukiamas?" : "Kaip baigėsi? (nebūtina)", text: $form.reason, axis: .vertical).lineLimit(1...4)
+                    }
+                } footer: {
+                    if let problem {
+                        Text(problem).foregroundStyle(.red)
+                    } else if let kind = form.kind {
+                        Text(kind == .goal ? "Turi pabaigą ir užima vietą tarp aktyvių." : "Tęsiasi nuolat, aktyvių vietos neužima.")
+                    }
+                }
+                Section {
+                    Picker("Sritis", selection: $form.area) {
+                        Text("Be srities").tag("")
+                        ForEach(areaChoices) { Text("\($0.emoji) \($0.name)").tag($0.code) }
+                    }
+                    Picker("Prioritetas", selection: $form.priority) {
+                        ForEach(1...3, id: \.self) { Text("P\($0)").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("Terminas", isOn: Binding(get: { form.due != nil }, set: { form.due = $0 ? before.due ?? Day.today() : nil }).animation())
+                    if form.due != nil {
+                        DatePicker("Iki", selection: Binding(get: { form.due.flatMap { Day.date($0) } ?? Date() }, set: { form.due = Day.string($0) }), displayedComponents: .date)
+                            .environment(\.locale, Locale(identifier: "lt_LT"))
+                    }
+                }
+                Section("Rezultatas") {
+                    TextField("Iš ko matysis, kad padaryta", text: $form.outcome, axis: .vertical).lineLimit(2...8)
+                }
+                Section("Kodėl") {
+                    TextField("Kam to reikia", text: $form.why, axis: .vertical).lineLimit(2...8)
+                }
+                Section("Pastabos") {
+                    TextField("Pastabos", text: $form.notes, axis: .vertical).lineLimit(3...12)
+                }
+                if form.kind != nil {
+                    Section {
+                        TextField("Po vieną eilutėje", text: $form.aliases, axis: .vertical)
+                            .lineLimit(2...8)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    } header: {
+                        Text("Claude aplankai ir vardai")
+                    } footer: {
+                        Text("Claude užduotys iš šių aplankų į projektą patenka pačios.")
+                    }
+                }
+            }
+            .disabled(busy)
+            // A program is under way from the start.
+            .onChange(of: form.kind) { _, now in
+                if id == nil { form.status = now == .program ? .active : .plan }
+            }
+            .navigationTitle(id == nil ? "Naujas projektas" : "Projektas")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Atšaukti") {
+                        if dirty { leaving = true } else { dismiss() }
+                    }
+                    .disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Išsaugoti") { Task { await save() } }.disabled(busy || form.title.isEmpty)
+                }
+            }
+            .task { await areas.load("/api/tasks/areas", model: model) }
+            .askToDiscard($leaving) { dismiss() }
+            .confirmationDialog("Kurį pristabdyti?", isPresented: Binding(get: { crowded != nil }, set: { if !$0 { crowded = nil } }), titleVisibility: .visible, presenting: crowded) { refusal in
+                ForEach(refusal.choices.filter { $0.id != id }) { choice in
+                    Button(choice.title) { Task { await save(pausing: choice.id) } }
+                }
+                Button("Atšaukti", role: .cancel) {}
+            } message: { refusal in
+                Text(refusal.text)
+            }
+        }
+        .interactiveDismissDisabled(dirty || busy)
+    }
+
+    /// The areas, and the one the project has when it is not among them.
+    private var areaChoices: [AreaChoice] {
+        let list = AreaChoice.list(areas.json)
+        if form.area.isEmpty || list.contains(where: { $0.code == form.area }) { return list }
+        return list + [AreaChoice(code: form.area, name: form.area, emoji: "•")]
+    }
+
+    private func save(pausing: Int? = nil) async {
+        guard let api = model.api, !busy else { return }
+        if let missing = form.problem(from: id == nil ? nil : before) {
+            problem = missing
+            return
+        }
+        var fields = id == nil ? form.created() : form.changes(from: before)
+        if fields.object.isEmpty {
+            dismiss()
+            return
+        }
+        if let pausing { fields = fields.merging(.object(["pause_id": .number(Double(pausing))])) }
+        busy = true
+        defer { busy = false }
+        do {
+            let answer = try await api.run(id.map { TaskCalls.changeProject($0, fields) } ?? TaskCalls.addProject(fields))
+            var said = id == nil ? "Sukurta: \(form.title)" : "Išsaugota: \(form.title)"
+            if let linked = answer["linked"].int, linked > 0 { said = "Pririšta užduočių: \(linked)" }
+            if let left = answer["notices"].array.first(where: { $0["code"].string == "open_steps" })?["count"].int { said = "Projekte liko atvirų užduočių: \(left)" }
+            center.say(said, undo: answer["undo_id"].string)
+            center.changed()
+            dismiss()
+        } catch APIError.unauthorized {
+            model.expire()
+        } catch {
+            problem = TaskCenter.words(error)
+            // A new project cannot make room by itself: it may begin as a plan.
+            if id != nil, case APIError.refused(let refusal) = error, refusal.code.hasPrefix("limit_"), !refusal.choices.isEmpty { crowded = refusal }
+        }
+    }
+}

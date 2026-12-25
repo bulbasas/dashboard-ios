@@ -13,6 +13,8 @@ final class Resource {
     /// The last request failed: what is shown is the saved copy.
     private(set) var problem: String?
     private(set) var loading = false
+    /// The server does not know the question: it is older than the app.
+    private(set) var unsupported = false
     private var key = ""
 
     /// When the shown answer was asked for; a saved copy has no such moment.
@@ -23,7 +25,17 @@ final class Resource {
         asked >= moment
     }
 
+    func load(_ call: ServerCall, pages: Bool = false, model: AppModel) async {
+        await load(call.path, call.query, model: model) { api in
+            pages ? try await api.pages(call) : try await api.get(call.path, call.query)
+        }
+    }
+
     func load(_ path: String, _ query: [String: String] = [:], model: AppModel) async {
+        await load(path, query, model: model) { try await $0.get(path, query) }
+    }
+
+    private func load(_ path: String, _ query: [String: String], model: AppModel, _ ask: (API) async throws -> Data) async {
         guard let api = model.api else { return }
         let wanted = path + "?" + query.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&")
         let began = Date()
@@ -31,6 +43,7 @@ final class Resource {
             key = wanted
             asked = .distantPast
             problem = nil
+            unsupported = false
             if let saved = DiskCache.answers.load(wanted), let copy = try? JSON(data: saved.data) {
                 json = copy
                 updated = saved.saved
@@ -42,7 +55,7 @@ final class Resource {
         loading = true
         defer { if key == wanted { loading = false } }
         do {
-            let data = try await api.get(path, query)
+            let data = try await ask(api)
             let fresh = try JSON(data: data)
             // An answer that was asked for earlier than the one shown comes too late.
             guard key == wanted, began >= asked else { return }
@@ -50,13 +63,24 @@ final class Resource {
             json = fresh
             updated = Date()
             problem = nil
+            unsupported = false
             DiskCache.answers.save(data, for: wanted)
         } catch is CancellationError {
         } catch APIError.unauthorized {
             model.expire()
         } catch {
             guard key == wanted else { return }
+            unsupported = Self.isUnknown(error)
             problem = (error as? LocalizedError)?.errorDescription ?? "Serveris atsakė nesuprantamai"
+        }
+    }
+
+    /// No such address, or a word in the question the server does not take.
+    private static func isUnknown(_ error: any Error) -> Bool {
+        switch error {
+        case APIError.server(404, _), APIError.server(405, _): return true
+        case APIError.refused(let refusal): return refusal.code == "validation"
+        default: return false
         }
     }
 }

@@ -159,12 +159,17 @@ public struct TaskDraft: Codable, Equatable, Sendable {
     public var area: String?
     /// The day it was begun: "tomorrow" in the text counts from it.
     public var day: String
+    /// The project it goes into; a draft of an older version has none.
+    public var project: Int?
+    public var projectTitle: String?
 
-    public init(text: String, today: Bool, area: String?, day: String) {
+    public init(text: String, today: Bool, area: String?, day: String, project: Int? = nil, projectTitle: String? = nil) {
         self.text = text
         self.today = today
         self.area = area
         self.day = day
+        self.project = project
+        self.projectTitle = projectTitle
     }
 
     public var isEmpty: Bool { blank(text) }

@@ -4,6 +4,8 @@ import Foundation
 enum APIError: LocalizedError {
     case badAddress, wrongPassword, tooManyAttempts, unauthorized, offline, badAnswer
     case server(Int, String?)
+    /// The tasks said no and why.
+    case refused(Refusal)
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +16,7 @@ enum APIError: LocalizedError {
         case .offline: return "Nėra ryšio su serveriu"
         case .badAnswer: return "Serveris atsakė nesuprantamai"
         case .server(let code, let message): return message ?? "Serverio klaida \(code)"
+        case .refused(let refusal): return refusal.text
         }
     }
 }
@@ -76,6 +79,27 @@ final class API: Sendable {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
         return try JSON(data: try await send(r))
+    }
+
+    func run(_ call: ServerCall) async throws -> JSON {
+        var r = request(call.path, call.query)
+        r.httpMethod = call.method
+        if let body = call.body {
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.httpBody = try JSONEncoder().encode(body)
+        }
+        return try JSON(data: try await send(r))
+    }
+
+    /// A list with all its pages in one answer; ten of them are more than a person has.
+    func pages(_ call: ServerCall) async throws -> Data {
+        var pages = Pages()
+        var query = call.query
+        for _ in 0..<10 {
+            guard let next = pages.add(try JSON(data: try await get(call.path, query))) else { break }
+            query["offset"] = "\(next)"
+        }
+        return try JSONEncoder().encode(pages.joined)
     }
 
     /// A request without a body: DELETE, or POST of an action.
@@ -166,6 +190,9 @@ final class API: Sendable {
         if http.statusCode == 401 { throw APIError.unauthorized }
         guard (200..<300).contains(http.statusCode) else {
             let answer = try? JSON(data: data)
+            if request.url?.path().hasPrefix("/api/tasks") == true, let answer, let refusal = Refusal(status: http.statusCode, answer: answer) {
+                throw APIError.refused(refusal)
+            }
             throw APIError.server(http.statusCode, answer?["error"]["message"].string ?? answer?["error"].string)
         }
         return data

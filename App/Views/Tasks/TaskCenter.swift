@@ -18,10 +18,13 @@ struct TaskItem: Identifiable, Equatable {
     var priority: Int { json["priority"].int ?? 3 }
     var area: String? { json["area"].string }
     var overdue: Bool { json["due_flag"].string == "overdue" }
+    /// It is in the queue of Claude: no day, no place among the main ones.
+    var isClaude: Bool { json["queue"].string == "claude" }
 
     /// Area, project, dates: the second line of a row.
     func details(area showArea: Bool = true) -> String {
         var parts: [String] = []
+        if isClaude, let number = json["board_id"].string { parts.append(number) }
         if showArea, let area = json["area_name"].string { parts.append([json["area_emoji"].string, area].compactMap { $0 }.joined(separator: " ")) }
         if let project = json["project"].string { parts.append(project) }
         if let due = json["due"].string { parts.append("iki \(Self.short(due))") }
@@ -45,9 +48,10 @@ struct TaskItem: Identifiable, Equatable {
 /// What was just done, with the way back.
 struct TaskToast: Equatable {
     let text: String
-    let undo: String?
-    /// The row the change took away.
-    var row: Int?
+    /// The changes to take back, the last one first.
+    let undo: [String]
+    /// The rows the change took away or moved.
+    var rows: [Int] = []
     let stamp = Date()
 }
 
@@ -62,9 +66,23 @@ final class TaskCenter {
     var opened: Int?
     /// Changed here: such rows hide at once and stay hidden until a list comes that knows of the change.
     private var rows = HiddenRows()
+    /// The cards moved on the board and not yet seen there by a list.
+    private(set) var moves = BoardMoves()
+    /// What the server can do, as its overview said last.
+    private(set) var features = ServerFeatures()
 
     func hides(_ id: Int) -> Bool {
         rows.contains(id)
+    }
+
+    /// The overview does not tell about the board: what is known of it stays.
+    func learn(overview: JSON) {
+        if !features.projects { features = ServerFeatures(overview: overview) }
+    }
+
+    /// The board of the server answered, or turned out not to be there.
+    func learn(board: Bool) {
+        if board { features = .current } else { features.projects = false }
     }
 
     func changed() {
@@ -77,13 +95,20 @@ final class TaskCenter {
         let began = Date()
         await load()
         guard lists.allSatisfy({ $0.isFresh(since: began) }) else { return }
-        withAnimation { rows.fresh(known) }
+        withAnimation {
+            rows.fresh(known)
+            moves.fresh(known)
+        }
     }
 
     /// Puts a change on the bar. One that altered nothing has no way back and does not take the place of one that has.
     func say(_ text: String, undo: String?, row: Int? = nil) {
-        if undo == nil && toast?.undo != nil { return }
-        toast = TaskToast(text: text, undo: undo, row: row)
+        say(text, undo: undo.map { [$0] } ?? [], rows: row.map { [$0] } ?? [])
+    }
+
+    func say(_ text: String, undo: [String], rows: [Int]) {
+        if undo.isEmpty && toast?.undo.isEmpty == false { return }
+        toast = TaskToast(text: text, undo: undo, rows: rows)
     }
 
     func hush() {
@@ -131,7 +156,7 @@ final class TaskCenter {
             let path = "/api/tasks/\(item.id)"
             do {
                 return try await api.send("PATCH", path, body: ["status": "todo"])
-            } catch APIError.server(409, _) where item.inFocus {
+            } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
                 // Others took its place among the main ones of today: it comes back as an ordinary one.
                 return try await api.send("PATCH", path, body: ["status": "todo", "focus": false])
             }
@@ -139,15 +164,115 @@ final class TaskCenter {
     }
 
     func undo(model: AppModel) async {
-        guard let api = model.api, let last = toast, let id = last.undo else { return }
+        guard let api = model.api, let last = toast, !last.undo.isEmpty else { return }
         toast = nil
         do {
-            try await api.send("POST", "/api/tasks/undo", body: ["undo_id": id])
-            if let row = last.row { rows.show(row) }
-            changed()
+            for id in last.undo { _ = try await api.run(TaskCalls.undo(id)) }
+            for row in last.rows {
+                rows.show(row)
+                withAnimation { moves.drop(row) }
+            }
+        } catch APIError.unauthorized {
+            model.expire()
+            return
         } catch {
-            problem = (error as? LocalizedError)?.errorDescription ?? "Nepavyko atšaukti"
+            problem = "Nepavyko atšaukti. \(Self.words(error))"
         }
+        // Also after a failure: a part of the changes may be back.
+        changed()
+    }
+
+    static func words(_ error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? "Nepavyko išsaugoti"
+    }
+
+    enum MoveOutcome: Equatable {
+        case done
+        case failed(String)
+        /// Too many are being done: one of these has to give way.
+        case full(Refusal)
+    }
+
+    /// Moves a card: it stands in the new column at once and goes back when the server says no.
+    func move(_ card: BoardCard, to column: BoardColumn, _ fields: JSON, model: AppModel) async -> MoveOutcome {
+        guard let api = model.api, !moves.isBusy(card.id) else { return .failed("Ši užduotis dar perkeliama") }
+        withAnimation(.snappy) { moves.start(card.id, to: column) }
+        do {
+            let answer: JSON
+            do {
+                answer = try await Self.send(card, fields, api)
+            } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
+                // Others took its place among the main ones of today: it comes back as an ordinary one.
+                answer = try await api.run(TaskCalls.changeTask(card.id, fields.merging(.object(["focus": .bool(false)]))))
+            }
+            version += 1
+            moves.confirm(card.id, version: version, card: BoardCard(answer["item"]))
+            say("\(card.number ?? card.title) → \(column.title)", undo: answer["undo_id"].string, row: card.id)
+            return .done
+        } catch APIError.unauthorized {
+            moves.drop(card.id)
+            model.expire()
+            return .failed("Prisijungimas nebegalioja")
+        } catch {
+            withAnimation(.snappy) { moves.drop(card.id) }
+            // A lost answer may hide a change that got through: the lists come anew.
+            changed()
+            if case APIError.refused(let refusal) = error, refusal.code == "limit_doing", !refusal.choices.isEmpty { return .full(refusal) }
+            return .failed(Self.words(error))
+        }
+    }
+
+    /// A server without moves of its own takes the same as a change of the task.
+    private static func send(_ card: BoardCard, _ fields: JSON, _ api: API) async throws -> JSON {
+        do {
+            return try await api.run(TaskCalls.move(card, fields))
+        } catch APIError.server(404, _), APIError.server(405, _) {
+            return try await api.run(TaskCalls.changeTask(card.id, fields))
+        }
+    }
+
+    /// The tasks go together, and one by one where the server has no link of many.
+    private static func link(_ tasks: [Int], _ project: Int?, _ api: API, through: ([Int], JSON) -> Void) async throws {
+        var rest = tasks[...]
+        while !rest.isEmpty {
+            let part = Array(rest.prefix(TaskCalls.linkedAtOnce))
+            do {
+                through(part, try await api.run(TaskCalls.link(tasks: part, project: project)))
+            } catch APIError.server(404, _), APIError.server(405, _) {
+                for id in part { through([id], try await api.run(TaskCalls.link(task: id, project: project))) }
+            }
+            rest = rest.dropFirst(part.count)
+        }
+    }
+
+    /// Links tasks to a project, or takes them out of theirs. Gives the ones that got through, and what stopped the rest.
+    func link(_ tasks: [Int], to project: Int?, text: String, hide: Bool = false, model: AppModel) async -> (linked: [Int], problem: String?) {
+        guard let api = model.api else { return ([], nil) }
+        var linked: [Int] = []
+        var undo: [String] = []
+        var problem: String?
+        if hide { withAnimation { tasks.forEach { rows.hide($0) } } }
+        do {
+            try await Self.link(tasks, project, api) { part, answer in
+                linked += part
+                if let step = answer["undo_id"].string { undo.insert(step, at: 0) }
+            }
+        } catch APIError.unauthorized {
+            model.expire()
+            return (linked, "Prisijungimas nebegalioja")
+        } catch {
+            problem = Self.words(error)
+        }
+        version += 1
+        if hide {
+            withAnimation {
+                for id in tasks {
+                    if linked.contains(id) { rows.confirm(id, version: version) } else { rows.show(id) }
+                }
+            }
+        }
+        if !linked.isEmpty { say(linked.count == tasks.count ? text : "\(text): \(linked.count) iš \(tasks.count)", undo: undo, rows: linked) }
+        return (linked, problem)
     }
 }
 
@@ -158,7 +283,7 @@ struct TaskToastBar: View {
 
     var body: some View {
         if let toast = center.toast {
-            NoticeBar(text: toast.text, action: toast.undo == nil ? nil : "Atšaukti") {
+            NoticeBar(text: toast.text, action: toast.undo.isEmpty ? nil : "Atšaukti") {
                 Task { await center.undo(model: model) }
             }
             .task(id: toast) {
@@ -206,6 +331,8 @@ struct TaskRow: View {
     let item: TaskItem
     var showArea = true
     var closed = false
+    /// In the list of a project: takes the task out of it.
+    var detach: (() -> Void)?
     /// Tapped a moment ago: the tick turns over before the server answers.
     @State private var ticked = false
 
@@ -265,7 +392,8 @@ struct TaskRow: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            if !closed {
+            if let detach { Button("Atrišti", systemImage: "folder.badge.minus", action: detach).tint(.gray) }
+            if !closed && !item.isClaude {
                 Button("Rytoj", systemImage: "sunrise") { move(["when": "tomorrow", "status": "todo"], "Perkelta į rytojų", hide: true) }.tint(.indigo)
                 if item.json["when"].string != Day.today() {
                     Button("Šiandien", systemImage: "sun.max") { move(["when": "today", "status": "todo"], "Perkelta į šiandieną") }.tint(.orange)
@@ -282,7 +410,9 @@ struct TaskRow: View {
                 Button("Atidaryti", systemImage: "doc.text") { center.opened = item.id }
             } else {
                 Button("Daroma dabar", systemImage: "play.circle") { move(["status": "doing"], "Daroma") }
-                Button("Kada nors", systemImage: "moon.zzz") { move(["status": "someday"], "Atidėta kada nors", hide: true) }
+                if !item.isClaude || center.features.claudeStages {
+                    Button(item.isClaude ? "Idėja" : "Kada nors", systemImage: "moon.zzz") { move(["status": "someday"], "Atidėta kada nors", hide: true) }
+                }
                 Menu("Prioritetas") {
                     ForEach(1...3, id: \.self) { n in
                         Button("P\(n)" + (item.priority == n ? " ✓" : "")) { move(["priority": n], "Prioritetas P\(n)") }
@@ -290,6 +420,7 @@ struct TaskRow: View {
                 }
                 Button("Atidaryti", systemImage: "square.and.pencil") { center.opened = item.id }
             }
+            if let detach { Button("Atrišti nuo projekto", systemImage: "folder.badge.minus", action: detach) }
         }
     }
 

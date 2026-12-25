@@ -42,10 +42,9 @@ enum GoogleSignIn {
         return try await API.exchange(base: base, code: code, verifier: verifier)
     }
 
+    /// The system generator of Swift: unlike SecRandomCopyBytes it cannot fail and leave zeros behind.
     private static func random() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return base64url(Data(bytes))
+        base64url(Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }))
     }
 
     private static func base64url(_ data: Data) -> String {

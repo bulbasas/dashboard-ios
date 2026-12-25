@@ -4,7 +4,7 @@ A native iPhone client for a self-hosted personal dashboard: tasks, diary, healt
 
 iOS 26, SwiftUI. The server address and the password are entered in the app; nothing about a particular server is stored in this repository.
 
-Status: first build. Sign-in with the server address and the password, four tabs (today, tasks, diary, health) that read the server and keep the last answers for work without a connection, adding and completing tasks, adding diary entries.
+Status: first build. Sign-in with the server address and the password, four tabs (today, tasks, diary, health) that read the server and keep the last answers for work without a connection, adding and completing tasks, adding diary entries. Projects and a board by status: `docs/PROJECTS-APP.md`.
 
 ## Layout
 

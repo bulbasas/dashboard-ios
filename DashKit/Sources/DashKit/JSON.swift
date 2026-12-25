@@ -84,3 +84,19 @@ extension JSON: Decodable {
         }
     }
 }
+
+extension JSON: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var out = encoder.singleValueContainer()
+        switch self {
+        case .null: try out.encodeNil()
+        case .bool(let value): try out.encode(value)
+        case .number(let value):
+            // An id has to arrive as 12, not as 12.0.
+            if value == value.rounded(), abs(value) < 9e15 { try out.encode(Int(value)) } else { try out.encode(value) }
+        case .string(let value): try out.encode(value)
+        case .array(let value): try out.encode(value)
+        case .object(let value): try out.encode(value)
+        }
+    }
+}
