@@ -59,7 +59,7 @@ private final class DemoData: @unchecked Sendable {
 
     private init() {
         let today = Day.today()
-        func day(_ shift: Int) -> String { Day.shifted(today, by: shift) }
+        func day(_ shift: Int) -> String { Day.shifted(today, by: shift) ?? today }
         func mine(_ id: Int, _ title: String, _ status: String, _ more: Fields = [:]) -> Fields {
             (["id": id, "title": title, "status": status, "priority": 3, "updated_at": "2026-01-01T08:00:00.000Z"] as Fields).merging(more) { $1 }
         }
