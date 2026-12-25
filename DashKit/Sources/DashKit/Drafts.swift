@@ -159,11 +159,19 @@ public struct ProjectSent: Codable, Equatable, Sendable {
     public var known: Set<Int>
     /// The list was read after that and did not have it: the person was told and may send again.
     public var looked = false
+    /// What was sent, to the letter, and the form it came from: what was typed since goes as a change.
+    public var fields: JSON?
+    public var form: ProjectForm?
 
-    public init(title: String, known: Set<Int>) {
+    public init(title: String, known: Set<Int>, fields: JSON? = nil, form: ProjectForm? = nil) {
         self.title = title
         self.known = known
+        self.fields = fields
+        self.form = form
     }
+
+    /// The same request may be sent again.
+    public var hasKey: Bool { fields?["client_id"].string != nil }
 
     /// The project that came out of it.
     public func twin(in list: [ProjectInfo]) -> ProjectInfo? {
@@ -180,9 +188,12 @@ public struct ProjectDraft: Codable, Equatable, Sendable {
     public var form: ProjectForm
     /// It was sent already, and the answer never came.
     public var sent: ProjectSent?
+    /// The key of a new project: one for all the tries, until it is made.
+    public var key: String?
 
-    public init(id: Int?, before: ProjectForm, form: ProjectForm, sent: ProjectSent? = nil) {
+    public init(id: Int?, before: ProjectForm, form: ProjectForm, sent: ProjectSent? = nil, key: String? = nil) {
         self.sent = sent
+        self.key = key
         self.id = id
         self.before = before
         self.form = form

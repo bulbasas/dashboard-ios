@@ -1,10 +1,7 @@
-# Pictures of the board and the projects in the simulator, with made-up data. They come as the artifact "shots".
+# Pictures of the board and the projects in the simulator, with made-up data. They come as the artifact "shots". Only by hand: the machines of GitHub are too slow for it.
 name: shots
 
 on:
-  push:
-    branches: [projects]
-    paths: ["App/**", "UITests/**", "DashKit/Sources/**", "project.yml", "scripts/ci-shots.sh", ".github/workflows/shots.yml"]
   workflow_dispatch:
 
 permissions:
@@ -15,25 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Two jobs that need a Mac at the same time wait for a machine too long: the usual checks go first.
-  after:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      actions: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - run: |
-          for _ in $(seq 1 70); do
-            sleep 15
-            state=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ios.yml --commit "$GITHUB_SHA" -L 1 --json status --jq '.[0].status // "none"')
-            echo "$state"
-            [ "$state" = completed ] && break
-          done
-
   shots:
-    needs: after
     runs-on: xcode-27
     timeout-minutes: 55
     defaults:

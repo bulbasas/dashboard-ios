@@ -330,6 +330,10 @@ struct ProjectEditor: View {
     @State private var opened = false
     /// The answer about a new project was lost: it may be there already. Lies on the disk before the request goes out.
     @State private var sent: ProjectSent?
+    /// The key of the new project, the same for all its tries.
+    @State private var key: String?
+    /// The new project is there, and what was typed after it was sent did not get through yet.
+    @State private var made: Int?
     @State private var twin: ProjectInfo?
     @State private var areas = Resource()
     @State private var busy = false
@@ -428,13 +432,14 @@ struct ProjectEditor: View {
             .task { await areas.load("/api/tasks/areas", model: model) }
             .task {
                 restore()
-                if sent != nil { await look() }
+                if sent?.hasKey == true { problem = Self.lost } else if sent != nil { await look() }
             }
             .askToDiscard($leaving, keep: later, discard: { discard() })
             .confirmationDialog("Toks projektas jau sukurtas", isPresented: Binding(get: { twin != nil }, set: { if !$0 { twin = nil } }), titleVisibility: .visible) {
                 Button("Palikti sukurtą") { discard() }
                 Button("Kurti dar vieną") {
                     sent = nil
+                    key = nil
                     Task { await save() }
                 }
                 Button("Atšaukti", role: .cancel) {}
@@ -442,7 +447,7 @@ struct ProjectEditor: View {
                 Text("Ankstesnis bandymas pavyko, tik atsakymas nepasiekė telefono. Ką parašei po jo, sukurtame projekte nėra.")
             }
             .confirmationDialog("Kurį pristabdyti?", isPresented: Binding(get: { crowded != nil }, set: { if !$0 { crowded = nil } }), titleVisibility: .visible, presenting: crowded) { refusal in
-                ForEach(refusal.choices.filter { $0.id != id }) { choice in
+                ForEach(refusal.choices.filter { $0.id != id && $0.id != made }) { choice in
                     Button(choice.title) { Task { await save(pausing: choice.id) } }
                 }
                 Button("Atšaukti", role: .cancel) {}
@@ -476,7 +481,10 @@ struct ProjectEditor: View {
         guard let old = Drafts.projects.first(where: { $0.id == id }) else { return }
         form = old.form.rebased(from: old.before, onto: before)
         if !kinds { form.kind = nil }
-        if id == nil { sent = old.sent }
+        if id == nil {
+            sent = old.sent
+            key = old.key
+        }
     }
 
     /// Reads the projects again: did the one without an answer get there? Nothing is sent from here.
@@ -507,8 +515,8 @@ struct ProjectEditor: View {
 
     private func keep() {
         let others = Drafts.projects.filter { $0.id != id }
-        switch DraftStep.next(opened: opened, finished: finished, changed: dirty) {
-        case .keep: Drafts.projects = others + [ProjectDraft(id: id, before: before, form: form, sent: sent)]
+        switch DraftStep.next(opened: opened, finished: finished, changed: dirty || sent != nil) {
+        case .keep: Drafts.projects = others + [ProjectDraft(id: id, before: before, form: form, sent: sent, key: key)]
         case .drop: Drafts.projects = others
         case .wait: break
         }
@@ -538,52 +546,141 @@ struct ProjectEditor: View {
         return list + [AreaChoice(code: form.area, name: form.area, emoji: "•")]
     }
 
+    private static let lost = "Atsakymo nebuvo, projektas gal jau sukurtas. Išsaugok dar kartą: antro tokio nebus"
+
     private func save(pausing: Int? = nil) async {
         guard let api = model.api, !busy else { return }
         if let missing = form.problem(from: id == nil ? nil : before) {
             problem = missing
             return
         }
-        var fields = id == nil ? form.created() : form.changes(from: before)
+        if let id { await change(id, api, pausing) } else { await create(api, pausing) }
+    }
+
+    private func change(_ id: Int, _ api: API, _ pausing: Int?) async {
+        var fields = form.changes(from: before)
         if fields.object.isEmpty {
             forget()
             dismiss()
             return
         }
         if let pausing { fields = fields.merging(.object(["pause_id": .number(Double(pausing))])) }
-        if let was = sent {
-            // Before a repeat the list is read anew, and the first time only read.
-            guard await look(), was.looked else { return }
-            problem = nil
-        }
         busy = true
         defer { busy = false }
-        if id == nil { sent = ProjectSent(title: fields["title"].string ?? form.title, known: sent?.known ?? known) }
-        // An expired sign-in closes everything, and the app may be stopped before the answer: all of it is on the disk by then.
+        // An expired sign-in closes everything: what was typed is on the disk by then.
         keep()
-        var lost = false
         do {
-            let answer = try await api.run(id.map { TaskCalls.changeProject($0, fields) } ?? TaskCalls.addProject(fields))
-            var said = id == nil ? "Sukurta: \(form.title)" : "Išsaugota: \(form.title)"
-            if let linked = answer["linked"].int, linked > 0 { said = "Pririšta užduočių: \(linked)" }
-            if let left = answer["notices"].array.first(where: { $0["code"].string == "open_steps" })?["count"].int { said = "Projekte liko atvirų užduočių: \(left)" }
-            center.say(said, undo: answer["undo_id"].string)
-            center.changed()
-            forget()
-            dismiss()
+            let answer = try await api.run(TaskCalls.changeProject(id, fields))
+            finish("Išsaugota: \(form.title)", answer, undo: [answer["undo_id"].string])
         } catch APIError.unauthorized {
-            sent = nil
+            model.expire()
+        } catch {
+            problem = TaskCenter.words(error)
+            offer(error)
+        }
+    }
+
+    /// A new project. A try without an answer is on the disk, and nothing goes out again unless the person says so.
+    private func create(_ api: API, _ pausing: Int?) async {
+        busy = true
+        defer { busy = false }
+        let features: ServerFeatures
+        do {
+            features = try await center.ask(api)
+        } catch APIError.unauthorized {
+            model.expire()
+            return
+        } catch {
+            // Nothing was sent, and what the server takes is not known.
+            problem = TaskCenter.words(error)
+            return
+        }
+        let key = self.key ?? UUID().uuidString.lowercased()
+        self.key = key
+        let fields: JSON
+        var again = false
+        switch ProjectStep.next(form, sent: sent, key: key, pausing: pausing, features) {
+        case .send(let new):
+            fields = new
+        case .again(let same):
+            fields = same
+            again = true
+        case .look:
+            // Before a repeat the list is read anew, and the first time only read.
+            let looked = sent?.looked == true
+            busy = false
+            guard await look(), looked else { return }
+            busy = true
+            fields = ProjectStep.fields(form, key: key, pausing: pausing, features)
+        }
+        problem = nil
+        if !again { sent = ProjectSent(title: fields["title"].string ?? form.title, known: sent?.known ?? known, fields: fields, form: form) }
+        // The app may be stopped before the answer: what was sent is on the disk by then.
+        keep()
+        do {
+            let answer = try await api.run(TaskCalls.addProject(fields))
+            if again { await catchUp(answer, api, pausing) } else { finish("Sukurta: \(form.title)", answer, undo: [answer["undo_id"].string]) }
+        } catch APIError.unauthorized {
+            if !again { sent = nil }
             keep()
             model.expire()
         } catch {
             problem = TaskCenter.words(error)
-            // Only a refusal in the words of the server means that nothing was written.
-            if case APIError.refused(let refusal) = error, refusal.status < 500 { sent = nil } else { lost = id == nil }
-            keep()
-            // A new project cannot make room by itself: it may begin as a plan.
-            if id != nil, case APIError.refused(let refusal) = error, refusal.code.hasPrefix("limit_"), !refusal.choices.isEmpty { crowded = refusal }
+            if case APIError.refused(let refusal) = error, refusal.status < 500 {
+                // This request wrote nothing. The key stays: it tells if an earlier one did.
+                sent = nil
+                switch refusal.used {
+                case .changed(let project): twin = project
+                case .undone: self.key = nil
+                case nil: if features.projectPause { offer(error) }
+                }
+                keep()
+            } else {
+                keep()
+                if sent?.hasKey == true {
+                    problem = "\(TaskCenter.words(error)). \(Self.lost)"
+                } else {
+                    busy = false
+                    await look()
+                }
+            }
         }
-        busy = false
-        if lost { await look() }
+    }
+
+    /// The project of the earlier try is there: what was typed since goes as a change of it.
+    /// Until that gets through the try is kept, so the next one comes here again.
+    private func catchUp(_ answer: JSON, _ api: API, _ pausing: Int?) async {
+        var changes = sent?.form.map { form.changes(from: $0) } ?? .object([:])
+        guard let project = ProjectInfo(answer["project"]), !changes.object.isEmpty else {
+            finish("Sukurta: \(form.title)", answer, undo: [answer["undo_id"].string])
+            return
+        }
+        made = project.id
+        if let pausing { changes = changes.merging(.object(["pause_id": .number(Double(pausing))])) }
+        do {
+            let later = try await api.run(TaskCalls.changeProject(project.id, changes))
+            finish("Sukurta: \(form.title)", later, undo: [later["undo_id"].string, answer["undo_id"].string])
+        } catch APIError.unauthorized {
+            model.expire()
+        } catch {
+            problem = "Projektas sukurtas, bet vėlesni pakeitimai neišsaugoti. \(TaskCenter.words(error))"
+            center.changed()
+            offer(error)
+        }
+    }
+
+    /// Too many active ones: asks which of them gives way.
+    private func offer(_ error: any Error) {
+        if case APIError.refused(let refusal) = error, refusal.code.hasPrefix("limit_"), !refusal.choices.isEmpty { crowded = refusal }
+    }
+
+    private func finish(_ text: String, _ answer: JSON, undo: [String?]) {
+        var said = text
+        if let linked = answer["linked"].int, linked > 0 { said = "Pririšta užduočių: \(linked)" }
+        if let left = answer["notices"].array.first(where: { $0["code"].string == "open_steps" })?["count"].int { said = "Projekte liko atvirų užduočių: \(left)" }
+        center.say(said, undo: undo.compactMap { $0 }, rows: [])
+        center.changed()
+        forget()
+        dismiss()
     }
 }

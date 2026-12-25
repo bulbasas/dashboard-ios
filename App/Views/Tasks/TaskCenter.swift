@@ -77,14 +77,19 @@ final class TaskCenter {
         rows.contains(id)
     }
 
-    /// The overview does not tell about the board: what is known of it stays.
     func learn(overview: JSON) {
-        if !features.projects { features = ServerFeatures(overview: overview) }
+        features.learn(overview: overview)
+    }
+
+    /// Asks the server now what it can do: before a word an older one would refuse.
+    func ask(_ api: API) async throws -> ServerFeatures {
+        learn(overview: try await api.run(TaskCalls.overview))
+        return features
     }
 
     /// The board of the server answered, or turned out not to be there.
     func learn(board: Bool) {
-        if board { features = .current } else { features.projects = false }
+        features.learn(board: board)
     }
 
     func changed() {
@@ -230,10 +235,10 @@ final class TaskCenter {
         guard let api = model.api, !moves.isBusy(card.id) else { return .failed("Ši užduotis dar perkeliama") }
         withAnimation(.snappy) { moves.start(card.id, to: column) }
         do {
-            let answer = try await Self.send(card, fields, api)
+            let (answer, left) = try await send(card, fields, api)
             version += 1
             moves.confirm(card.id, version: version, card: BoardCard(answer["item"]))
-            say("\(card.number ?? card.title) → \(column.title)", undo: answer["undo_id"].string, row: card.id)
+            say("\(card.number ?? card.title) → \(column.title)" + (left ? ", nebe tarp svarbiausių" : ""), undo: answer["undo_id"].string, row: card.id)
             return .done
         } catch APIError.unauthorized {
             moves.drop(card.id)
@@ -254,17 +259,19 @@ final class TaskCenter {
     }
 
     /// A server without moves of its own takes the same as a change of the task.
-    /// When others took the place of a task among the main ones of today, it comes back as an ordinary one.
-    private static func send(_ card: BoardCard, _ fields: JSON, _ api: API) async throws -> JSON {
+    /// When others took the place of a task among the main ones of today, it comes back as an ordinary one: then `left` is true.
+    private func send(_ card: BoardCard, _ fields: JSON, _ api: API) async throws -> (answer: JSON, left: Bool) {
         do {
-            return try await api.run(TaskCalls.move(card, fields))
+            return (try await api.run(TaskCalls.move(card, fields)), false)
         } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
-            return try await api.run(TaskCalls.moveOutOfFocus(card, fields))
+            // Without an answer about what it can do: the change of a task works on every server.
+            let knows = (try? await ask(api))?.moveFocus == true
+            return (try await api.run(knows ? TaskCalls.move(card, fields, leavesFocus: true) : TaskCalls.moveOutOfFocus(card, fields)), true)
         } catch APIError.server(404, _), APIError.server(405, _) {
             do {
-                return try await api.run(TaskCalls.changeTask(card.id, fields))
+                return (try await api.run(TaskCalls.changeTask(card.id, fields)), false)
             } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
-                return try await api.run(TaskCalls.changeTask(card.id, fields.merging(.object(["focus": .bool(false)]))))
+                return (try await api.run(TaskCalls.changeTask(card.id, fields.merging(.object(["focus": .bool(false)])))), true)
             }
         }
     }

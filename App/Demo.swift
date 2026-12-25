@@ -157,7 +157,7 @@ private final class DemoData: @unchecked Sendable {
             let open = shown(tasks.filter { !closed($0) && (query["queue"] == "all" || ($0["queue"] == nil) == (query["queue"] != "claude")) })
             return ["ok": true, "items": open, "total": open.count]
         case ("GET", "areas", 1): return ["ok": true, "items": areas]
-        case ("GET", "overview", 1): return ["ok": true, "counts": ["today": 3, "inbox": 2, "all": 9], "claude_queue": ["open": 7, "analysis": 1, "backlog": 1]]
+        case ("GET", "overview", 1): return ["ok": true, "features": ["board", "move", "link", "project_kinds"], "counts": ["today": 3, "inbox": 2, "all": 9], "claude_queue": ["open": 7, "analysis": 1, "backlog": 1]]
         case ("GET", "projects", 1): return ["ok": true, "items": projects.map(counted)]
         case ("GET", "projects", 2):
             guard let project = projects.first(where: { "\($0["id"] ?? "")" == rest[1] }) else { return nil }

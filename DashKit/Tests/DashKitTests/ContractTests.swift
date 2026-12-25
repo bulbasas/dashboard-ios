@@ -149,6 +149,90 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(ProjectInfo.choices(list, own: nil, picked: nil).map(\.id), [8])
     }
 
+    /// The overview of the three servers: with the words, with the board and without the words, without both.
+    func testWhatTheServerSays() {
+        let told = ServerFeatures(overview: json(#"{"ok":true,"features":["board","move","move_focus","link","task_expect","project_kinds","project_client_id","project_pause_id","something_new"],"today":"…"}"#))
+        XCTAssertTrue(told.projects && told.claude && told.claudeStages && told.moveFocus && told.projectKey && told.projectPause)
+
+        var between = ServerFeatures()
+        between.learn(board: true)
+        between.learn(overview: json(#"{"ok":true,"counts":{"open":1},"claude_queue":{"open":2,"analysis":0}}"#))
+        XCTAssertEqual(between, .current)
+        XCTAssertTrue(between.projects)
+        XCTAssertFalse(between.moveFocus || between.projectKey || between.projectPause)
+
+        // The board says nothing of the words, and a word is not kept after the server went back to an older version.
+        var back = told
+        back.learn(board: true)
+        XCTAssertEqual(back, told)
+        back.learn(overview: json(#"{"ok":true,"counts":{"open":1},"claude_queue":{"open":2}}"#))
+        XCTAssertFalse(back.moveFocus || back.projectKey || back.projectPause)
+    }
+
+    private var telling: ServerFeatures { ServerFeatures(overview: json(#"{"features":["board","project_kinds","move_focus","project_client_id","project_pause_id"]}"#)) }
+
+    func testANewProjectWithAKey() throws {
+        var form = ProjectForm(kinds: true)
+        form.title = "Sodas"
+        form.status = .active
+        guard case .send(let first) = ProjectStep.next(form, sent: nil, key: "k-1", telling) else { return XCTFail("nothing was sent before") }
+        XCTAssertEqual(first["client_id"].string, "k-1")
+        XCTAssertNil(first.object["pause_id"])
+
+        // The answer was lost and the form was changed, also over a restart: the same request to the letter, the rest as a change.
+        let draft = ProjectDraft(id: nil, before: ProjectForm(kinds: true), form: form, sent: ProjectSent(title: "Sodas", known: [], fields: first, form: form), key: "k-1")
+        let read = try JSONDecoder().decode(ProjectDraft.self, from: JSONEncoder().encode(draft))
+        XCTAssertEqual(read, draft)
+        var later = read.form
+        later.why = "Uogoms"
+        XCTAssertEqual(ProjectStep.next(later, sent: read.sent, key: "k-1", pausing: 5, telling), .again(first))
+        XCTAssertEqual(later.changes(from: try XCTUnwrap(read.sent?.form)), .object(["why": .string("Uogoms")]))
+
+        // Over the limit nothing was written: the same key, and the goal that gives way.
+        guard case .send(let paused) = ProjectStep.next(form, sent: nil, key: "k-1", pausing: 5, telling) else { return XCTFail("a refusal is an answer") }
+        XCTAssertEqual(paused, first.merging(.object(["pause_id": .number(5)])))
+    }
+
+    func testANewProjectOnAServerWithoutKeys() {
+        var form = ProjectForm(kinds: true)
+        form.title = "Sodas"
+        for features in [ServerFeatures(), .current] {
+            guard case .send(let fields) = ProjectStep.next(form, sent: nil, key: "k-1", pausing: 5, features) else { return XCTFail("nothing was sent before") }
+            XCTAssertEqual(fields, form.created())
+            let sent = ProjectSent(title: "Sodas", known: [7], fields: fields, form: form)
+            XCTAssertFalse(sent.hasKey)
+            XCTAssertEqual(ProjectStep.next(form, sent: sent, key: "k-1", features), .look)
+            // The server learned the keys meanwhile: that try had none.
+            XCTAssertEqual(ProjectStep.next(form, sent: sent, key: "k-1", telling), .look)
+            // It went back to the older version: the key would be refused.
+            let keyed = ProjectSent(title: "Sodas", known: [7], fields: fields.merging(.object(["client_id": .string("k-1")])), form: form)
+            XCTAssertEqual(ProjectStep.next(form, sent: keyed, key: "k-1", features), .look)
+        }
+    }
+
+    func testAKeyUsedBefore() throws {
+        let changed = try XCTUnwrap(Refusal(status: 409, answer: json(#"{"ok":false,"error":{"code":"conflict","field":"client_id","message":"…","details":{"reason":"changed","project":{"id":7,"title":"Sodas"}}}}"#)))
+        guard case .changed(let project) = changed.used else { return XCTFail("changed") }
+        XCTAssertEqual(project?.id, 7)
+        let undone = try XCTUnwrap(Refusal(status: 409, answer: json(#"{"ok":false,"error":{"code":"conflict","field":"client_id","message":"…","details":{"reason":"undone"}}}"#)))
+        XCTAssertEqual(undone.used, .undone)
+        XCTAssertNotEqual(changed.text, undone.text)
+        XCTAssertNil(Refusal(status: 409, answer: json(#"{"ok":false,"error":{"code":"conflict","field":"aliases","message":"…"}}"#))?.used)
+    }
+
+    /// Back from the closed ones when the main ones of today are full: the same move, out of them.
+    func testAMoveOutOfTheMainOnes() throws {
+        let card = try XCTUnwrap(BoardCard(json(#"{"id":3,"status":"done","updated_at":"2026-12-25T08:00:00.000Z","in_focus":true}"#)))
+        let fields = json(#"{"status":"doing","pause_id":9}"#)
+        XCTAssertNil(TaskCalls.move(card, fields).body?.object["focus"])
+        let again = TaskCalls.move(card, fields, leavesFocus: true)
+        XCTAssertEqual(again.path, "/api/tasks/3/move")
+        XCTAssertEqual(again.body, json(#"{"to":"doing","pause_id":9,"focus":false,"from":"done","updated_at":"2026-12-25T08:00:00.000Z"}"#))
+        let full = try XCTUnwrap(Refusal(status: 409, answer: json(#"{"ok":false,"error":{"code":"limit_focus","field":"focus","message":"…","details":{"limit":3,"date":"2026-12-25","items":[{"id":4,"title":"Tvora","estimate_min":30,"line":"…"}]}}}"#)))
+        XCTAssertEqual(full.choices.map(\.id), [4])
+        XCTAssertTrue(full.text.contains("3"))
+    }
+
     func testANewProjectWithoutAnAnswer() throws {
         let sent = ProjectSent(title: "Sodas", known: [7])
         // One of the same title that was there before is another one.

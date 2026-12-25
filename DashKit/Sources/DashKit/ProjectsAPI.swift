@@ -55,8 +55,10 @@ public enum TaskCalls {
     }
 
     /// A move with what the phone has seen, so a card changed elsewhere is not overwritten. `fields` are the ones of a change.
-    public static func move(_ card: BoardCard, _ fields: JSON) -> ServerCall {
+    /// `leavesFocus`: out of the main ones of today with the same move; only where the server knows the word.
+    public static func move(_ card: BoardCard, _ fields: JSON, leavesFocus: Bool = false) -> ServerCall {
         var body = fields.object
+        if leavesFocus { body["focus"] = .bool(false) }
         body["to"] = body.removeValue(forKey: "status")
         if let status = card.json["status"].string { body["from"] = .string(status) }
         if let stamp = card.json["updated_at"].string { body["updated_at"] = .string(stamp) }
@@ -65,7 +67,7 @@ public enum TaskCalls {
         return ServerCall("POST", "/api/tasks/\(card.id)/move", body: .object(body))
     }
 
-    /// The same move as a change of the task, for what a move has no field for: out of the main ones of today.
+    /// The same move as a change of the task, for a server whose move has no word for the main ones of today.
     public static func moveOutOfFocus(_ card: BoardCard, _ fields: JSON) -> ServerCall {
         let seen = move(card, fields).body?.object ?? [:]
         var expect: [String: JSON] = [:]
@@ -137,22 +139,53 @@ public struct ServerFeatures: Equatable, Sendable {
     public var claudeStages = false
     /// It has the board, the kinds of projects and the names tasks find them by.
     public var projects = false
+    // The next three only by the word of the overview: a server that does not say them refuses the fields.
+    /// A move takes `focus`.
+    public var moveFocus = false
+    /// A new project takes `client_id`: the same request again makes no second one.
+    public var projectKey = false
+    /// A new project takes `pause_id`.
+    public var projectPause = false
 
     public init() {}
 
-    /// A server that answered with its board can do everything.
+    /// A server that answered with its board, and said nothing more.
     public static let current: ServerFeatures = {
         var all = ServerFeatures()
-        all.claudeStages = true
-        all.projects = true
+        all.learn(board: true)
         return all
     }()
 
     public init(overview: JSON) {
+        let words = Set(overview["features"].array.compactMap(\.string))
+        projects = words.contains("board") && words.contains("project_kinds")
+        moveFocus = words.contains("move_focus")
+        projectKey = words.contains("project_client_id")
+        projectPause = words.contains("project_pause_id")
+        if projects {
+            claudeStages = true
+            return
+        }
         guard !overview["counts"].isNull else { return }
         let queue = overview["claude_queue"]
         claude = !queue.isNull
         claudeStages = queue["analysis"].int != nil
+    }
+
+    /// A newer overview. A server between the two has the board and does not say so: what the board told stays.
+    public mutating func learn(overview: JSON) {
+        let had = projects
+        self = ServerFeatures(overview: overview)
+        if had { learn(board: true) }
+    }
+
+    /// The board answered, or turned out not to be there.
+    public mutating func learn(board: Bool) {
+        projects = board
+        if board {
+            claude = true
+            claudeStages = true
+        }
     }
 }
 
@@ -200,6 +233,15 @@ public struct Refusal: Equatable, Sendable {
     public let choices: [Choice]
     /// The task as it is now, when it was changed elsewhere in the meantime.
     public let now: BoardCard?
+    /// The key of a new project was used before.
+    public let used: Used?
+
+    public enum Used: Equatable, Sendable {
+        /// For this project, with other fields.
+        case changed(ProjectInfo?)
+        /// For one that was taken back.
+        case undone
+    }
 
     /// None when the answer has no code: then it is not the tasks that answered.
     public init?(status: Int, answer: JSON) {
@@ -210,6 +252,11 @@ public struct Refusal: Equatable, Sendable {
         field = error["field"].string
         limit = error["details"]["limit"].int
         now = BoardCard(error["details"]["item"])
+        switch (field, error["details"]["reason"].string) {
+        case ("client_id", "changed"): used = .changed(ProjectInfo(error["details"]["project"]))
+        case ("client_id", "undone"): used = .undone
+        default: used = nil
+        }
         choices = error["details"]["items"].array.compactMap { item in
             item["id"].int.map { Choice(id: $0, title: item["title"].string ?? "#\($0)") }
         }
@@ -223,6 +270,8 @@ public struct Refusal: Equatable, Sendable {
         case "limit_area_projects": return "Šioje srityje daugiau aktyvių projektų nebetelpa. Pirma kurį nors pristabdyk"
         case "stale": return "Užduotis tuo metu buvo pakeista kitur" + (now.map { $0.isCancelled ? " ir dabar yra atšaukta" : " ir dabar yra „\($0.column.title)“" } ?? "") + ". Peržiūrėk ir bandyk dar kartą"
         case "not_found": return "Nerasta: gal jau ištrinta ar perkelta"
+        case "conflict" where used == .undone: return "Šis projektas jau buvo sukurtas ir paskui atšauktas. Jei jo vis dar reikia, išsaugok dar kartą: bus sukurtas naujas"
+        case "conflict" where used != nil: return "Šis projektas jau sukurtas su ankstesniais duomenimis"
         case "conflict" where field == "aliases": return "Toks aplankas ar vardas jau priklauso kitam projektui"
         case "conflict" where status == 503: return "Serveris užimtas. Bandyk dar kartą po kelių sekundžių"
         case "conflict": return "Tuo pat metu kažkas pakeitė. Atnaujink ir bandyk dar kartą"
@@ -232,6 +281,7 @@ public struct Refusal: Equatable, Sendable {
         case "invalid_transition" where field == "project": return "Projektas uždarytas. Pirma jį vėl atidaryk"
         case "invalid_transition": return "Dabartinė būsena to neleidžia"
         case "forbidden": return "Neleidžiama"
+        case "validation" where field == "pause_id": return "Pasirinkto projekto pristabdyti nebegalima. Išsaugok dar kartą"
         case "validation": return field.map { "Serveris nepriėmė lauko „\(Self.names[$0] ?? $0)“" } ?? "Serveris nepriėmė duomenų"
         default: return "Serverio klaida \(status)"
         }
@@ -464,6 +514,29 @@ public struct ProjectForm: Codable, Equatable, Sendable {
             if new.status.isClosed && !reason.isEmpty { fields["reason"] = .string(reason) }
         }
         return fields
+    }
+}
+
+/// How a new project goes to the server so that a lost answer makes no second one.
+public enum ProjectStep: Equatable, Sendable {
+    case send(JSON)
+    /// The last try had no answer: the very same request again. The server makes the project now or gives the one it made then.
+    case again(JSON)
+    /// The last try had no answer and the server knows no keys: first the list of projects has to be read.
+    case look
+
+    /// `key` is of this project for all its tries. Neither it nor `pausing` goes to a server that did not say it takes them.
+    public static func next(_ form: ProjectForm, sent: ProjectSent?, key: String, pausing: Int? = nil, _ features: ServerFeatures) -> ProjectStep {
+        guard let sent else { return .send(fields(form, key: key, pausing: pausing, features)) }
+        if features.projectKey, sent.hasKey, let fields = sent.fields { return .again(fields) }
+        return .look
+    }
+
+    public static func fields(_ form: ProjectForm, key: String, pausing: Int? = nil, _ features: ServerFeatures) -> JSON {
+        var fields = form.created().object
+        if features.projectKey { fields["client_id"] = .string(key) }
+        if features.projectPause, let pausing { fields["pause_id"] = .number(Double(pausing)) }
+        return .object(fields)
     }
 }
 
