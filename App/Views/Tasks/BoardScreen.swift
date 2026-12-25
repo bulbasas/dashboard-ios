@@ -151,11 +151,11 @@ private struct BoardView<Header: View>: View {
         .padding(.top, 4)
         .task(id: Wanted(version: center.version, project: project)) { await load() }
         .sheet(item: $question) { question in
-            MoveSheet(question: question).environment(center)
+            MoveSheet(question: question, latest: latest).environment(center)
         }
         .confirmationDialog("Kurią grąžinti į „Daryti“?", isPresented: Binding(get: { crowded != nil }, set: { if !$0 { crowded = nil } }), titleVisibility: .visible, presenting: crowded) { crowded in
             ForEach(crowded.refusal.choices) { choice in
-                Button(choice.title) { send(crowded.card, .doing, .object(["status": .string("doing"), "pause_id": .number(Double(choice.id))])) }
+                Button(choice.title) { send(latest(crowded.card), .doing, .object(["status": .string("doing"), "pause_id": .number(Double(choice.id))])) }
             }
             Button("Palikti kaip yra", role: .cancel) {}
         } message: { crowded in
@@ -221,6 +221,11 @@ private struct BoardView<Header: View>: View {
         if !overview.json.isNull { center.learn(overview: overview.json) }
     }
 
+    /// The card as it is known now: a second try after a refusal starts from the fresh one.
+    private func latest(_ card: BoardCard) -> BoardCard {
+        center.moves.latest(data.cards.first { $0.id == card.id } ?? card)
+    }
+
     /// A card let go over a column.
     private func drop(_ tickets: [String], _ column: BoardColumn) -> Bool {
         guard let id = tickets.first.flatMap(BoardCard.id(ofTicket:)), let card = data.cards.first(where: { $0.id == id }).map(center.moves.latest) else { return false }
@@ -254,13 +259,15 @@ private struct BoardView<Header: View>: View {
         @Environment(TaskCenter.self) private var center
         @Environment(\.dismiss) private var dismiss
         let question: Question
+        let latest: (BoardCard) -> BoardCard
         @State private var text: String
         @State private var busy = false
         @State private var problem: String?
         @FocusState private var typing: Bool
 
-        init(question: Question) {
+        init(question: Question, latest: @escaping (BoardCard) -> BoardCard) {
             self.question = question
+            self.latest = latest
             _text = State(initialValue: (question.column == .waiting ? question.card.waitingOn : question.card.result) ?? "")
         }
 
@@ -303,7 +310,7 @@ private struct BoardView<Header: View>: View {
             guard !busy else { return }
             busy = true
             defer { busy = false }
-            switch await center.move(question.card, to: question.column, fields, model: model) {
+            switch await center.move(latest(question.card), to: question.column, fields, model: model) {
             case .done: dismiss()
             case .failed(let why): problem = why
             case .full(let refusal): problem = refusal.text
