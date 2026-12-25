@@ -212,7 +212,7 @@ public struct BoardMoves: Equatable, Sendable {
 
     /// The card with what the server said after the move.
     public func latest(_ card: BoardCard) -> BoardCard {
-        marks[card.id]?.card ?? card
+        marks[card.id]?.card.map { BoardCard($0.json, byFolder: card.byFolder) ?? card } ?? card
     }
 
     /// The server has not answered yet: such a card does not move again.
@@ -227,6 +227,11 @@ public struct BoardMoves: Equatable, Sendable {
     public mutating func confirm(_ id: Int, version: Int, card: BoardCard? = nil) {
         marks[id]?.version = version
         marks[id]?.card = card
+    }
+
+    /// The server refused because the task was changed elsewhere, and gave it as it is now: it stands where it really is.
+    public mutating func settle(_ now: BoardCard, version: Int) {
+        marks[now.id] = Mark(column: now.column, version: version, card: now)
     }
 
     /// The move did not get through, or was undone: the card stands where the list has it.
@@ -291,7 +296,7 @@ public enum Board {
         var seen: Set<Int> = []
         var by: [BoardColumn: [BoardCard]] = [:]
         // A task closed between two answers is in both lists.
-        for card in cards where filter.takes(card) && seen.insert(card.id).inserted {
+        for card in cards where filter.takes(moves.latest(card)) && seen.insert(card.id).inserted {
             by[moves.column(of: card), default: []].append(moves.latest(card))
         }
         let usual = Set(BoardColumn.of(queue, features))

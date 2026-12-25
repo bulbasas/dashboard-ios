@@ -154,7 +154,8 @@ private struct BoardView<Header: View>: View {
             MoveSheet(question: question, latest: latest).environment(center)
         }
         .confirmationDialog("Kurią grąžinti į „Daryti“?", isPresented: Binding(get: { crowded != nil }, set: { if !$0 { crowded = nil } }), titleVisibility: .visible, presenting: crowded) { crowded in
-            ForEach(crowded.refusal.choices) { choice in
+            // The server counts the card itself among the ones being done.
+            ForEach(crowded.refusal.choices.filter { $0.id != crowded.card.id }) { choice in
                 Button(choice.title) { send(latest(crowded.card), .doing, .object(["status": .string("doing"), "pause_id": .number(Double(choice.id))])) }
             }
             Button("Palikti kaip yra", role: .cancel) {}

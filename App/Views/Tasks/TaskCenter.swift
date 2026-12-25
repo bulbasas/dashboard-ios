@@ -198,13 +198,7 @@ final class TaskCenter {
         guard let api = model.api, !moves.isBusy(card.id) else { return .failed("Ši užduotis dar perkeliama") }
         withAnimation(.snappy) { moves.start(card.id, to: column) }
         do {
-            let answer: JSON
-            do {
-                answer = try await Self.send(card, fields, api)
-            } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
-                // Others took its place among the main ones of today: it comes back as an ordinary one.
-                answer = try await api.run(TaskCalls.changeTask(card.id, fields.merging(.object(["focus": .bool(false)]))))
-            }
+            let answer = try await Self.send(card, fields, api)
             version += 1
             moves.confirm(card.id, version: version, card: BoardCard(answer["item"]))
             say("\(card.number ?? card.title) → \(column.title)", undo: answer["undo_id"].string, row: card.id)
@@ -214,20 +208,31 @@ final class TaskCenter {
             model.expire()
             return .failed("Prisijungimas nebegalioja")
         } catch {
-            withAnimation(.snappy) { moves.drop(card.id) }
+            var refusal: Refusal?
+            if case APIError.refused(let answer) = error { refusal = answer }
             // A lost answer may hide a change that got through: the lists come anew.
             changed()
-            if case APIError.refused(let refusal) = error, refusal.code == "limit_doing", !refusal.choices.isEmpty { return .full(refusal) }
+            withAnimation(.snappy) {
+                if let now = refusal?.now, now.id == card.id { moves.settle(now, version: version) } else { moves.drop(card.id) }
+            }
+            if let refusal, refusal.code == "limit_doing", refusal.choices.contains(where: { $0.id != card.id }) { return .full(refusal) }
             return .failed(Self.words(error))
         }
     }
 
     /// A server without moves of its own takes the same as a change of the task.
+    /// When others took the place of a task among the main ones of today, it comes back as an ordinary one.
     private static func send(_ card: BoardCard, _ fields: JSON, _ api: API) async throws -> JSON {
         do {
             return try await api.run(TaskCalls.move(card, fields))
+        } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
+            return try await api.run(TaskCalls.moveOutOfFocus(card, fields))
         } catch APIError.server(404, _), APIError.server(405, _) {
-            return try await api.run(TaskCalls.changeTask(card.id, fields))
+            do {
+                return try await api.run(TaskCalls.changeTask(card.id, fields))
+            } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
+                return try await api.run(TaskCalls.changeTask(card.id, fields.merging(.object(["focus": .bool(false)]))))
+            }
         }
     }
 

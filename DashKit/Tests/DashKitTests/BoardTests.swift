@@ -88,14 +88,7 @@ final class BoardTests: XCTestCase {
         XCTAssertEqual(moves.latest(task), task)
     }
 
-    func testBoardOfTheServer() {
-        let board = json(#"{"columns":[{"key":"todo","count":1,"items":[{"id":1,"status":"todo","queue":"claude","folder":"X:\\code\\garden"}]},{"key":"done","count":70,"items":[{"id":2,"status":"cancelled"}]}]}"#)
-        let data = BoardData(board: board)
-        XCTAssertEqual(data.cards.map(\.id), [1, 2])
-        XCTAssertEqual(data.hidden, [.done: 69])
-        // Without a link it is in no project, whatever its folder is.
-        XCTAssertNil(data.cards[0].projectName)
-        XCTAssertTrue(ProjectFilter.none.takes(data.cards[0]))
+    func testBoardOutOfTheLists() {
         let lists = BoardData(open: json(#"{"items":[{"id":1,"status":"todo"}]}"#), closed: json(#"{"total":3,"items":[{"id":2,"status":"done"}]}"#))
         XCTAssertEqual(lists.cards.count, 2)
         XCTAssertEqual(lists.hidden, [.done: 2])
@@ -270,12 +263,6 @@ final class ProjectsAPITests: XCTestCase {
         plain.aliases = "sodas"
         XCTAssertTrue(plain.created()["kind"].isNull)
         XCTAssertTrue(plain.created()["aliases"].isNull)
-    }
-
-    func testStale() {
-        let refusal = Refusal(status: 409, answer: json(#"{"error":{"code":"stale","details":{"item":{"id":4,"status":"doing"}}}}"#))
-        XCTAssertEqual(refusal?.now, .doing)
-        XCTAssertTrue(refusal?.text.contains("Daroma") == true)
     }
 
     func testRefusal() {

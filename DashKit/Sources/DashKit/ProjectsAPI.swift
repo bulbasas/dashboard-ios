@@ -60,7 +60,18 @@ public enum TaskCalls {
         body["to"] = body.removeValue(forKey: "status")
         if let status = card.json["status"].string { body["from"] = .string(status) }
         if let stamp = card.json["updated_at"].string { body["updated_at"] = .string(stamp) }
+        // The server takes no move without a word of what was seen.
+        if body["from"] == nil && body["updated_at"] == nil { body["from"] = .string(card.column.rawValue) }
         return ServerCall("POST", "/api/tasks/\(card.id)/move", body: .object(body))
+    }
+
+    /// The same move as a change of the task, for what a move has no field for: out of the main ones of today.
+    public static func moveOutOfFocus(_ card: BoardCard, _ fields: JSON) -> ServerCall {
+        let seen = move(card, fields).body?.object ?? [:]
+        var expect: [String: JSON] = [:]
+        expect["status"] = seen["from"]
+        expect["updated_at"] = seen["updated_at"]
+        return changeTask(card.id, fields.merging(.object(["focus": .bool(false), "expect": .object(expect)])))
     }
 
     /// How many tasks one link takes.
@@ -170,7 +181,7 @@ public struct Refusal: Equatable, Sendable {
     /// Over a limit: what may give way.
     public let choices: [Choice]
     /// The task as it is now, when it was changed elsewhere in the meantime.
-    public let now: BoardColumn?
+    public let now: BoardCard?
 
     /// None when the answer has no code: then it is not the tasks that answered.
     public init?(status: Int, answer: JSON) {
@@ -180,7 +191,7 @@ public struct Refusal: Equatable, Sendable {
         self.code = code
         field = error["field"].string
         limit = error["details"]["limit"].int
-        now = error["details"]["item"]["status"].string.map { BoardColumn(status: $0) }
+        now = BoardCard(error["details"]["item"])
         choices = error["details"]["items"].array.compactMap { item in
             item["id"].int.map { Choice(id: $0, title: item["title"].string ?? "#\($0)") }
         }
@@ -192,12 +203,15 @@ public struct Refusal: Equatable, Sendable {
         case "limit_doing": return "Vienu metu daroma ne daugiau kaip \(limit ?? 2). Pirma kurią nors pristabdyk"
         case "limit_projects": return "Aktyvių projektų jau yra \(limit ?? 5). Pirma kurį nors pristabdyk"
         case "limit_area_projects": return "Šioje srityje daugiau aktyvių projektų nebetelpa. Pirma kurį nors pristabdyk"
-        case "stale": return "Užduotis tuo metu buvo pakeista kitur" + (now.map { " ir dabar yra „\($0.title)“" } ?? "") + ". Perkelk dar kartą, jei reikia"
+        case "stale": return "Užduotis tuo metu buvo pakeista kitur" + (now.map { $0.isCancelled ? " ir dabar yra atšaukta" : " ir dabar yra „\($0.column.title)“" } ?? "") + ". Perkelk dar kartą, jei reikia"
         case "not_found": return "Nerasta: gal jau ištrinta ar perkelta"
+        case "conflict" where field == "aliases": return "Toks aplankas ar vardas jau priklauso kitam projektui"
+        case "conflict" where status == 503: return "Serveris užimtas. Bandyk dar kartą po kelių sekundžių"
         case "conflict": return "Tuo pat metu kažkas pakeitė. Atnaujink ir bandyk dar kartą"
         case "duplicate": return "Tokia jau yra"
         case "ambiguous": return "Atitinka kelis įrašus"
         case "cycle": return "Užduotys lauktų viena kitos"
+        case "invalid_transition" where field == "project": return "Projektas uždarytas. Pirma jį vėl atidaryk"
         case "invalid_transition": return "Dabartinė būsena to neleidžia"
         case "forbidden": return "Neleidžiama"
         case "validation": return field.map { "Serveris nepriėmė lauko „\(Self.names[$0] ?? $0)“" } ?? "Serveris nepriėmė duomenų"
