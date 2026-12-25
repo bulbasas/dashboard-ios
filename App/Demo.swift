@@ -15,7 +15,7 @@ enum Demo {
         DiskCache.answers.clear()
         DiskCache.drafts.clear()
         BoardChoice.forget()
-        if screen == "claude" { UserDefaults.standard.set(BoardQueue.claude.rawValue, forKey: BoardChoice.queue) }
+        if screen == "claude" || screen == "waiting" { UserDefaults.standard.set(BoardQueue.claude.rawValue, forKey: BoardChoice.queue) }
     }
 }
 

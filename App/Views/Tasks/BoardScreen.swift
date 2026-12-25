@@ -173,6 +173,25 @@ private struct BoardView<Header: View>: View {
     }
 
     private func columns(_ lanes: [BoardLane], _ hidden: [BoardColumn: Int]) -> some View {
+        ScrollViewReader { reader in
+            strip(lanes, hidden)
+                // The position a scroll view is born with is not always kept: the column named above has to be the one below.
+                .task(id: lanes.map(\.column)) {
+                    #if DEBUG
+                    if Demo.screen == "waiting" { shown = .waiting }
+                    #endif
+                    if !lanes.contains(where: { $0.column == shown }) { shown = .todo }
+                    let wanted = shown
+                    for pause in [0, 80, 300] {
+                        try? await Task.sleep(for: .milliseconds(pause))
+                        guard !Task.isCancelled, shown == wanted else { return }
+                        reader.scrollTo(wanted, anchor: .center)
+                    }
+                }
+        }
+    }
+
+    private func strip(_ lanes: [BoardLane], _ hidden: [BoardColumn: Int]) -> some View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 10) {
                 ForEach(lanes) { lane in
@@ -506,7 +525,13 @@ private struct CardView: View {
                 .strikethrough(card.isCancelled)
                 .foregroundStyle(card.isCancelled ? .secondary : .primary)
                 .lineLimit(5)
-            if let place { Label(place, systemImage: "folder").font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+            if let place {
+                Group {
+                    // The folder stands for a project; an area has a picture of its own.
+                    if hidesProject || card.projectName == nil { Text(place) } else { Label(place, systemImage: "folder") }
+                }
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
             if let due = card.due, column != .done {
                 Label("iki \(TaskItem.short(due))", systemImage: "flag").font(.footnote).foregroundStyle(card.overdue ? .red : .secondary)
             }
@@ -531,6 +556,8 @@ private struct CardView: View {
                 }
             }
             .font(.footnote.weight(.medium))
+            // The buttons are taller than their words: the words keep close to the rest.
+            .padding(.top, -8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)

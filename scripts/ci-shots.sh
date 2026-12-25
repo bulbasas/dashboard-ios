@@ -4,29 +4,42 @@ set -uo pipefail
 phone=$1; app=$2; out=$3
 say() { echo "$(date -u +%T) $*"; }
 mkdir -p "$out"
-xcrun simctl install "$phone" "$app" || exit 1
+# On a busy machine a call to the simulator may never come back: it gets some seconds and another try.
+sim() { # seconds command...
+  local seconds=$1; shift
+  for _ in 1 2 3; do
+    perl -e 'alarm shift; exec @ARGV' "$seconds" xcrun simctl "$@" && return 0
+    say "again: $1"
+  done
+  return 1
+}
+sim 90 install "$phone" "$app" || exit 1
 say installed
-# A picture is taken when the screen has come to rest: two in a row are the same.
+missing=0
+# The picture is taken when the screen has come to rest: two in a row are the same.
 shot() { # name screen appearance
-  xcrun simctl ui "$phone" appearance "$3"
-  xcrun simctl launch --terminate-running-process "$phone" app.manodiena -demo YES -demo.screen "$2" -AppleLanguages "(lt)" -AppleLocale lt_LT
-  sleep 6
-  local before="" now
-  for _ in $(seq 1 12); do
-    xcrun simctl io "$phone" screenshot "$out/$1.png" >/dev/null 2>&1
+  local before="" now=""
+  sim 20 ui "$phone" appearance "$3"
+  sim 40 launch --terminate-running-process "$phone" app.manodiena -demo YES -demo.screen "$2" -AppleLanguages "(lt)" -AppleLocale lt_LT
+  sleep 7
+  for _ in 1 2 3 4; do
+    sim 30 io "$phone" screenshot "$out/$1.png" >/dev/null 2>&1
     now=$(shasum "$out/$1.png" 2>/dev/null | cut -d' ' -f1)
     [ -n "$now" ] && [ "$now" = "$before" ] && break
     before=$now
     sleep 2
   done
-  say "$1"
+  [ -n "$now" ] || missing=1
+  say "$1 ${now:-MISSING}"
 }
-shot a1-lenta-mano board light
-shot a2-lenta-claude claude light
-shot a3-projektai projects light
-shot a4-projektas project light
-shot a5-projekto-forma form light
-shot a6-perkelti move light
-shot b1-lenta-mano-tamsi board dark
-shot b2-lenta-claude-tamsi claude dark
-xcrun simctl ui "$phone" appearance light
+shot 05-projekto-forma form light
+shot 06-perkelti-ko-laukiama move light
+shot 01-lenta-mano board light
+shot 07-lenta-mano-tamsi board dark
+shot 02-lenta-claude claude light
+shot 09-lenta-claude-laukiama waiting light
+shot 08-lenta-claude-tamsi claude dark
+shot 03-projektai projects light
+shot 04-projektas project light
+sim 20 ui "$phone" appearance light
+exit $missing

@@ -22,11 +22,11 @@ struct TaskItem: Identifiable, Equatable {
     var isClaude: Bool { json["queue"].string == "claude" }
 
     /// Area, project, dates: the second line of a row.
-    func details(area showArea: Bool = true) -> String {
+    func details(area showArea: Bool = true, project showProject: Bool = true) -> String {
         var parts: [String] = []
         if isClaude, let number = json["board_id"].string { parts.append(number) }
         if showArea, let area = json["area_name"].string { parts.append([json["area_emoji"].string, area].compactMap { $0 }.joined(separator: " ")) }
-        if let project = json["project"].string { parts.append(project) }
+        if showProject, let project = json["project"].string { parts.append(project) }
         if let due = json["due"].string { parts.append("iki \(Self.short(due))") }
         if let when = json["when"].string { parts.append([Self.short(when), json["when_time"].string].compactMap { $0 }.joined(separator: " ")) }
         if let minutes = json["estimate_min"].int { parts.append(Fmt.minutes(minutes)) }
@@ -407,7 +407,7 @@ struct TaskRow: View {
                 Text(item.title)
                     .strikethrough(done)
                     .foregroundStyle(done ? .secondary : .primary)
-                let details = item.details(area: showArea)
+                let details = item.details(area: showArea, project: detach == nil)
                 if !details.isEmpty {
                     Text(details).font(.footnote).foregroundStyle(item.overdue ? Color.red : Color.secondary)
                 }
