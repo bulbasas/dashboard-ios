@@ -62,6 +62,13 @@ struct TasksScreen: View {
     @State private var adding = false
     @State private var addArea: String?
 
+    #if DEBUG
+    /// Opens on the board, for a picture of it.
+    init(board: Bool = false) {
+        _mode = State(initialValue: board ? .board : .day)
+    }
+    #endif
+
     var body: some View {
         NavigationStack {
             Group {

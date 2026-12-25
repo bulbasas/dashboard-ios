@@ -4,7 +4,7 @@ name: shots
 on:
   push:
     branches: [projects]
-    paths: ["App/**", "UITests/**", "DashKit/Sources/**", "project.yml", ".github/workflows/shots.yml"]
+    paths: ["App/**", "UITests/**", "DashKit/Sources/**", "project.yml", "scripts/ci-shots.sh", ".github/workflows/shots.yml"]
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Two jobs that need a Mac at the same time wait for a machine too long: the usual checks go first.
+  after:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          for _ in $(seq 1 70); do
+            sleep 15
+            state=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ios.yml --commit "$GITHUB_SHA" -L 1 --json status --jq '.[0].status // "none"')
+            echo "$state"
+            [ "$state" = completed ] && break
+          done
+
   shots:
+    needs: after
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash -eo pipefail {0}
@@ -27,37 +45,51 @@ jobs:
           persist-credentials: false
       - run: bash scripts/ci-xcodegen.sh
       - run: xcodegen generate
-      - name: Start an ordinary iPhone while the app is built
+      - name: Choose an ordinary iPhone
         run: |
+          xcrun simctl list devices available | grep -E "^--|iPhone"
           id=$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           phones = [(int(m[1]), d["udid"], d["name"]) for r, l in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in l if (m := re.fullmatch(r"iPhone (\d+)", d["name"]))]
           print(max(phones)[2], file=sys.stderr); print(max(phones)[1])')
           echo "PHONE=$id" >> "$GITHUB_ENV"
-          xcrun simctl boot "$id"
       - name: Build
+        timeout-minutes: 15
         run: |
-          xcodebuild -project Dash.xcodeproj -scheme Shots -destination "id=$PHONE" -derivedDataPath build/dd CODE_SIGN_IDENTITY=- \
+          xcodebuild -project Dash.xcodeproj -scheme Shots -destination "generic/platform=iOS Simulator" -derivedDataPath build/dd ARCHS=arm64 CODE_SIGN_IDENTITY=- \
             build-for-testing | tee build.log | xcbeautify --renderer github-actions
           # The check of the Release build in ios.yml looks for these words: here they have to be.
           grep -rq "made-up-server.invalid" build/dd/Build/Products/Debug-iphonesimulator/Dash.app
-      - name: Take the pictures
+      - name: Start the iPhone
+        timeout-minutes: 12
         run: |
+          date -u +%T
+          xcrun simctl boot "$PHONE"
           xcrun simctl bootstatus "$PHONE" -b
+          date -u +%T
           xcrun simctl status_bar "$PHONE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 || true
-          mkdir -p "$PWD/shots"
-          TEST_RUNNER_SHOTS_DIR="$PWD/shots" xcodebuild -project Dash.xcodeproj -scheme Shots -destination "id=$PHONE" -derivedDataPath build/dd \
-            -parallel-testing-enabled NO -resultBundlePath build/shots.xcresult CODE_SIGN_IDENTITY=- test-without-building | tee test.log | xcbeautify --renderer github-actions
-      - name: Keep the pictures of the test itself when none were written
-        if: ${{ !cancelled() }}
-        run: |
-          ls shots/*.png 2>/dev/null || xcrun xcresulttool export attachments --path build/shots.xcresult --output-path shots || true
+      - name: The screens
+        timeout-minutes: 10
+        run: bash scripts/ci-shots.sh "$PHONE" build/dd/Build/Products/Debug-iphonesimulator/Dash.app "$PWD/shots"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         with:
           name: shots
           path: |
             shots
             build.log
+          retention-days: 7
+      - name: The same with a finger, the menu and the drag too
+        timeout-minutes: 12
+        run: |
+          mkdir -p "$PWD/taps"
+          TEST_RUNNER_SHOTS_DIR="$PWD/taps" xcodebuild -project Dash.xcodeproj -scheme Shots -destination "id=$PHONE" -derivedDataPath build/dd \
+            -parallel-testing-enabled NO -resultBundlePath build/shots.xcresult CODE_SIGN_IDENTITY=- test-without-building 2>&1 | tee test.log | xcbeautify --renderer github-actions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: taps
+          path: |
+            taps
             test.log
           retention-days: 7

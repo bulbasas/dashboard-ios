@@ -1,10 +1,13 @@
 #if DEBUG
 import DashKit
 import Foundation
+import SwiftUI
 
 /// The app without a server, for pictures of its screens: `-demo YES` at the launch. Everything here is made up.
 enum Demo {
     static let isOn = UserDefaults.standard.bool(forKey: "demo")
+    /// `-demo.screen board`: the app opens right there; without it the app opens as always.
+    static let screen = isOn ? UserDefaults.standard.string(forKey: "demo.screen") : nil
     static let address = URL(string: "https://made-up-server.invalid")!
 
     /// Every launch begins the same.
@@ -12,6 +15,48 @@ enum Demo {
         DiskCache.answers.clear()
         DiskCache.drafts.clear()
         BoardChoice.forget()
+        if screen == "claude" { UserDefaults.standard.set(BoardQueue.claude.rawValue, forKey: BoardChoice.queue) }
+    }
+}
+
+/// One screen in its usual place, for a picture without a finger.
+struct DemoStage: View {
+    let screen: String
+    @State private var center = TaskCenter()
+    @State private var tab = AppTab.tasks
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Šiandien", systemImage: "sun.max.fill", value: AppTab.today) { Color.clear }
+            Tab("Užduotys", systemImage: "checklist", value: AppTab.tasks) { stage }
+            Tab("Dienoraštis", systemImage: "book.closed.fill", value: AppTab.diary) { Color.clear }
+            Tab("Sveikata", systemImage: "heart.fill", value: AppTab.health) { Color.clear }
+        }
+    }
+
+    @ViewBuilder private var stage: some View {
+        switch screen {
+        case "projects": NavigationStack { ProjectsScreen() }.taskDesk(center)
+        case "project": NavigationStack { ProjectPage(id: 1, title: "Sodo namelis") }.taskDesk(center)
+        case "form": DemoForm(center: center)
+        default: TasksScreen(board: true)
+        }
+    }
+}
+
+private struct DemoForm: View {
+    @Environment(AppModel.self) private var model
+    let center: TaskCenter
+    @State private var project: ProjectInfo?
+
+    var body: some View {
+        NavigationStack { ProjectPage(id: 1, title: "Sodo namelis") }
+            .taskDesk(center)
+            .task {
+                guard let answer = try? await model.api?.run(TaskCalls.project(1)) else { return }
+                project = ProjectInfo(answer["project"])
+            }
+            .sheet(item: $project) { ProjectEditor(project: $0, kinds: true).environment(center) }
     }
 }
 

@@ -35,4 +35,4 @@ Left out of the app for now: moves without a connection, choosing tasks while a 
 
 ## Pictures of the screens
 
-`.github/workflows/shots.yml` opens the app in the simulator with `-demo YES` and taps through the board and the projects (`UITests/ShotsTests.swift`). `App/Demo.swift` answers instead of a server, with made-up data and without the network. All of it is inside `#if DEBUG`; `ios.yml` checks that the Release build has none of it.
+`.github/workflows/shots.yml` opens the app in the simulator with `-demo YES -demo.screen board` and the like (`scripts/ci-shots.sh`), then taps through the same screens (`UITests/ShotsTests.swift`). `App/Demo.swift` answers instead of a server, with made-up data and without the network. All of it is inside `#if DEBUG`; `ios.yml` checks that the Release build has none of it.

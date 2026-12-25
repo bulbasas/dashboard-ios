@@ -313,7 +313,7 @@ private struct LinkTasksSheet: View {
 }
 
 /// A new project, or the changes of a saved one.
-private struct ProjectEditor: View {
+struct ProjectEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(TaskCenter.self) private var center
     @Environment(\.dismiss) private var dismiss

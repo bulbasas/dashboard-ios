@@ -219,6 +219,9 @@ private struct BoardView<Header: View>: View {
         guard !Task.isCancelled, board.asks(call) else { return }
         if !usesLists {
             center.learn(board: true)
+            #if DEBUG
+            if Demo.screen == "move", question == nil, let card = data.cards.first(where: { $0.column == .todo }) { question = Question(card: card, column: .waiting) }
+            #endif
             return
         }
         if board.unsupported { center.learn(board: false) }
