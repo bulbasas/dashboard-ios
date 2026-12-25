@@ -34,10 +34,19 @@ enum Keychain {
 
 /// The last answers of the server and the pictures, kept on the iPhone so the screens open without a connection.
 struct DiskCache: Sendable {
-    static let answers = DiskCache(name: "answers")
-    static let images = DiskCache(name: "images")
+    static let answers = DiskCache(name: mark + "answers")
+    static let images = DiskCache(name: mark + "images")
     /// Not a copy of anything: the system must not clear it when the space runs out.
-    static let drafts = DiskCache(name: "drafts", lasting: true)
+    static let drafts = DiskCache(name: mark + "drafts", lasting: true)
+
+    /// The pictures with made-up data have folders of their own: nothing real is cleared or mixed with them.
+    private static var mark: String {
+        #if DEBUG
+        return Demo.isOn ? "demo-" : ""
+        #else
+        return ""
+        #endif
+    }
 
     private let folder: URL
     private let lasting: Bool
@@ -64,8 +73,15 @@ struct DiskCache: Sendable {
         return folder.appendingPathComponent(name)
     }
 
-    func save(_ data: Data, for key: String) {
-        try? data.write(to: file(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    /// False: it is not on the disk.
+    @discardableResult
+    func save(_ data: Data, for key: String) -> Bool {
+        do {
+            try data.write(to: file(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch {
+            return false
+        }
     }
 
     func load(_ key: String) -> (data: Data, saved: Date)? {
@@ -110,7 +126,13 @@ enum Drafts {
 
     static var projects: [ProjectDraft] {
         get { load("projects") ?? [] }
-        set { save(newValue.isEmpty ? nil : newValue, "projects") }
+        set { keep(newValue) }
+    }
+
+    /// False: the disk did not take them, and what lay there before is still there.
+    @discardableResult
+    static func keep(_ projects: [ProjectDraft]) -> Bool {
+        save(projects.isEmpty ? nil : projects, "projects")
     }
 
     static var count: Int { diary.count + edits.count + projectTasks.count + projects.count + (task == nil ? 0 : 1) }
@@ -119,12 +141,14 @@ enum Drafts {
         DiskCache.drafts.load(key).flatMap { try? JSONDecoder().decode(T.self, from: $0.data) }
     }
 
-    private static func save<T: Encodable>(_ value: T?, _ key: String) {
-        if let value, let data = try? JSONEncoder().encode(value) {
-            DiskCache.drafts.save(data, for: key)
-        } else {
+    @discardableResult
+    private static func save<T: Encodable>(_ value: T?, _ key: String) -> Bool {
+        guard let value else {
             DiskCache.drafts.remove(key)
+            return true
         }
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        return DiskCache.drafts.save(data, for: key)
     }
 }
 

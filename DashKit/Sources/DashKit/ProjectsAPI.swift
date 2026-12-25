@@ -281,7 +281,7 @@ public struct Refusal: Equatable, Sendable {
         case "invalid_transition" where field == "project": return "Projektas uždarytas. Pirma jį vėl atidaryk"
         case "invalid_transition": return "Dabartinė būsena to neleidžia"
         case "forbidden": return "Neleidžiama"
-        case "validation" where field == "pause_id": return "Pasirinkto projekto pristabdyti nebegalima. Išsaugok dar kartą"
+        case "validation" where field == "pause_id": return "To, ką pasirinkai, pristabdyti nebegalima. Bandyk dar kartą"
         case "validation": return field.map { "Serveris nepriėmė lauko „\(Self.names[$0] ?? $0)“" } ?? "Serveris nepriėmė duomenų"
         default: return "Serverio klaida \(status)"
         }
@@ -524,18 +524,25 @@ public enum ProjectStep: Equatable, Sendable {
     case again(JSON)
     /// The last try had no answer and the server knows no keys: first the list of projects has to be read.
     case look
+    /// It is there under this number: only changes go out.
+    case change(Int)
 
     /// `key` is of this project for all its tries. Neither it nor `pausing` goes to a server that did not say it takes them.
     public static func next(_ form: ProjectForm, sent: ProjectSent?, key: String, pausing: Int? = nil, _ features: ServerFeatures) -> ProjectStep {
-        guard let sent else { return .send(fields(form, key: key, pausing: pausing, features)) }
-        if features.projectKey, sent.hasKey, let fields = sent.fields { return .again(fields) }
-        return .look
+        let new = fields(form, key: key, pausing: pausing, features)
+        guard let sent else { return .send(new) }
+        if let made = sent.made { return .change(made) }
+        guard features.projectKey, sent.hasKey, let old = sent.fields else { return .look }
+        // The key is the same: if an earlier try got through, the server says so.
+        if sent.refused { return .send(new) }
+        return old["pause_id"].isNull || features.projectPause ? .again(old) : .look
     }
 
     public static func fields(_ form: ProjectForm, key: String, pausing: Int? = nil, _ features: ServerFeatures) -> JSON {
         var fields = form.created().object
         if features.projectKey { fields["client_id"] = .string(key) }
-        if features.projectPause, let pausing { fields["pause_id"] = .number(Double(pausing)) }
+        // Only an active goal takes a place that another one can give.
+        if features.projectPause, form.status == .active, form.kind != .program, let pausing { fields["pause_id"] = .number(Double(pausing)) }
         return .object(fields)
     }
 }

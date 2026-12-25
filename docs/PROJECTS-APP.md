@@ -30,7 +30,7 @@ When a closed task comes back and the main ones of today are full (`limit_focus`
 ## A new project and a lost answer
 
 What is sent lies on the disk before it goes out, and nothing is sent again unless the person saves again.
-- With `project_client_id`: the next save sends the very same request. The project is made then, or comes back with `repeated`; what was typed since goes as a `PATCH`. The key stays with the draft until the project is there. `changed`: the project is shown, to be kept or to make another one with a new key. `undone`: the person is told, and the next save has a new key.
+- With `project_client_id`: the next save sends the very same request. The project is made then, or comes back with `repeated`; what was typed since goes as a `PATCH`. Once the server has named the project, its number lies with the draft and only changes go out, compared with the project as it is. The key stays with the draft until then, also after a refusal: the server checks the other fields before the key. `changed`: the project is shown, to be kept, to be changed or to make another one with a new key. `undone`: the person is told, and the next save has a new key.
 - Without it: the list of projects is read first. A new one with the same title is shown and nothing is sent; without one the person is told and may save again.
 
 Over the limit of active goals the app asks which one to put on pause: always for a saved project, for a new one with `project_pause_id`.

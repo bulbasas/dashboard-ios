@@ -72,12 +72,16 @@ final class TaskCenter {
     /// What the server can do, as its overview said last.
     private(set) var features = ServerFeatures()
     private var probed = false
+    private var learned = false
 
     func hides(_ id: Int) -> Bool {
         rows.contains(id)
     }
 
-    func learn(overview: JSON) {
+    /// `fresh`: it came just now. A saved copy only helps until the server has said something.
+    func learn(overview: JSON, fresh: Bool = true) {
+        guard !overview.isNull, fresh || !learned else { return }
+        learned = learned || fresh
         features.learn(overview: overview)
     }
 
@@ -89,6 +93,7 @@ final class TaskCenter {
 
     /// The board of the server answered, or turned out not to be there.
     func learn(board: Bool) {
+        learned = true
         features.learn(board: board)
     }
 
@@ -115,14 +120,22 @@ final class TaskCenter {
 
     /// Asks once whether the server has the board, for the screens that do not show it.
     func probe(model: AppModel) async {
-        guard let api = model.api, !probed, !features.projects else { return }
+        guard let api = model.api, !probed else { return }
+        _ = await hasBoard(api)
+    }
+
+    /// None: it cannot be told now. Only "I do not know this" means that there is no board, a server in trouble does not.
+    func hasBoard(_ api: API) async -> Bool? {
+        if features.projects { return true }
+        if probed { return false }
         do {
             _ = try await api.run(TaskCalls.board(.me, project: 0))
             learn(board: true)
-        } catch APIError.server, APIError.refused {
-            probed = true
+            return true
         } catch {
-            // No connection: the next screen asks again.
+            guard Resource.isUnknown(error) else { return nil }
+            probed = true
+            return false
         }
     }
 
@@ -264,8 +277,14 @@ final class TaskCenter {
         do {
             return (try await api.run(TaskCalls.move(card, fields)), false)
         } catch APIError.refused(let refusal) where refusal.code == "limit_focus" {
-            // Without an answer about what it can do: the change of a task works on every server.
-            let knows = (try? await ask(api))?.moveFocus == true
+            var knows = false
+            do {
+                knows = try await ask(api).moveFocus
+            } catch APIError.unauthorized {
+                throw APIError.unauthorized
+            } catch {
+                // Without an answer about what it can do: the change of a task works on every server.
+            }
             return (try await api.run(knows ? TaskCalls.move(card, fields, leavesFocus: true) : TaskCalls.moveOutOfFocus(card, fields)), true)
         } catch APIError.server(404, _), APIError.server(405, _) {
             do {

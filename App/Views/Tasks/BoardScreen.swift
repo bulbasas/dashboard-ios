@@ -96,6 +96,8 @@ private struct BoardView<Header: View>: View {
     @State private var overview = Resource()
     @State private var shown: BoardColumn? = .todo
     @State private var question: Question?
+    /// A finger moved the columns: nothing else does then.
+    @State private var touched = false
     /// The card under the finger: only the columns that take it light up.
     @State private var lifted: BoardCard?
     /// A card that found no place among the ones being done.
@@ -182,9 +184,10 @@ private struct BoardView<Header: View>: View {
                     #endif
                     if !lanes.contains(where: { $0.column == shown }) { shown = .todo }
                     let wanted = shown
+                    touched = false
                     for pause in [0, 80, 300] {
                         try? await Task.sleep(for: .milliseconds(pause))
-                        guard !Task.isCancelled, shown == wanted else { return }
+                        guard !Task.isCancelled, !touched, shown == wanted else { return }
                         reader.scrollTo(wanted, anchor: .center)
                     }
                 }
@@ -207,6 +210,9 @@ private struct BoardView<Header: View>: View {
         .contentMargins(.horizontal, 26, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned)
         .scrollPosition(id: $shown, anchor: .center)
+        .onScrollPhaseChange { _, phase in
+            if phase == .tracking || phase == .interacting { touched = true }
+        }
         .scrollIndicators(.hidden)
     }
 
@@ -246,6 +252,7 @@ private struct BoardView<Header: View>: View {
         if board.unsupported { center.learn(board: false) }
         // The lists cannot be asked for "in no project": that is picked on the phone.
         let picked = self.project == 0 ? nil : self.project
+        let began = Date()
         let version = await center.refresh([open, closed]) {
             async let a: Void = open.load(TaskCalls.open(queue, project: picked), pages: true, model: model)
             async let b: Void = closed.load(TaskCalls.closed(queue, project: picked), model: model)
@@ -254,7 +261,7 @@ private struct BoardView<Header: View>: View {
         }
         guard !Task.isCancelled, board.asks(call) else { return }
         if let version { center.landed(version, data.cards.map(\.id)) }
-        if !overview.json.isNull { center.learn(overview: overview.json) }
+        center.learn(overview: overview.json, fresh: overview.isFresh(since: began))
     }
 
     private func takes(_ column: BoardColumn) -> Bool {

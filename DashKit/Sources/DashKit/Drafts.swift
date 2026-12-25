@@ -152,30 +152,59 @@ public struct HiddenRows: Equatable, Sendable {
     }
 }
 
-/// A new project that went to the server and got no answer: it may be there already.
+/// A project that went to the server and got no clear answer: all that was tried until one comes.
 public struct ProjectSent: Codable, Equatable, Sendable {
-    public var title: String
+    /// Every title it was sent under.
+    public var titles: [String]
     /// The projects there were before.
     public var known: Set<Int>
     /// The list was read after that and did not have it: the person was told and may send again.
     public var looked = false
-    /// What was sent, to the letter, and the form it came from: what was typed since goes as a change.
+    /// The last request for a new one, to the letter.
     public var fields: JSON?
-    public var form: ProjectForm?
+    /// That request was refused, but an earlier one may have got through.
+    public var refused = false
+    /// The form as it was at every try: a field that differs from any of them was typed by the person.
+    public var forms: [ProjectForm]
+    /// The project, once the server has named it: from then on it is only changed.
+    public var made: Int?
 
-    public init(title: String, known: Set<Int>, fields: JSON? = nil, form: ProjectForm? = nil) {
-        self.title = title
+    public init(titles: [String] = [], known: Set<Int> = [], fields: JSON? = nil, forms: [ProjectForm] = [], made: Int? = nil) {
+        self.titles = titles
         self.known = known
         self.fields = fields
-        self.form = form
+        self.forms = forms
+        self.made = made
     }
 
     /// The same request may be sent again.
     public var hasKey: Bool { fields?["client_id"].string != nil }
 
+    /// One more try, with the memory of the ones before.
+    public static func trying(_ fields: JSON, _ form: ProjectForm, known: Set<Int>, after old: ProjectSent?) -> ProjectSent {
+        ProjectSent(titles: (old?.titles ?? []) + [fields["title"].string ?? form.title], known: old?.known ?? known, fields: fields, forms: (old?.forms ?? []) + [form])
+    }
+
+    /// What is still unclear after a refusal. `before`: what was unclear when the refused request went out.
+    public static func left(_ refusal: Refusal, before: ProjectSent?) -> ProjectSent? {
+        // Undone: there is no such project. Over a limit: the server has looked for the key by then.
+        if refusal.used == .undone || refusal.code.hasPrefix("limit_") { return nil }
+        // The other fields are read before the key: this says nothing of an earlier try.
+        var left = before
+        left?.refused = true
+        return left
+    }
+
     /// The project that came out of it.
     public func twin(in list: [ProjectInfo]) -> ProjectInfo? {
-        list.first { $0.title.trimmed == title.trimmed && !known.contains($0.id) }
+        let titles = Set(titles.map(\.trimmed))
+        return list.first { titles.contains($0.title.trimmed) && !known.contains($0.id) }
+    }
+
+    /// The changes that make the project what the form says; what others changed meanwhile stays.
+    public func changes(to form: ProjectForm, over now: ProjectForm) -> JSON {
+        let wanted = forms.isEmpty ? form : forms.reduce(now) { form.rebased(from: $1, onto: $0) }
+        return wanted.changes(from: now)
     }
 }
 

@@ -19,8 +19,13 @@ missing=0
 # The picture is taken when the screen has come to rest: two in a row are the same.
 shot() { # name screen appearance
   local before="" now=""
-  sim 20 ui "$phone" appearance "$3"
-  sim 40 launch --terminate-running-process "$phone" app.manodiena -demo YES -demo.screen "$2" -AppleLanguages "(lt)" -AppleLocale lt_LT
+  rm -f "$out/$1.png"
+  # Without these the picture would be of another screen.
+  if ! { sim 20 ui "$phone" appearance "$3" && sim 40 launch --terminate-running-process "$phone" app.manodiena -demo YES -demo.screen "$2" -AppleLanguages "(lt)" -AppleLocale lt_LT; }; then
+    missing=1
+    say "$1 MISSING"
+    return
+  fi
   sleep 7
   for _ in 1 2 3 4; do
     sim 30 io "$phone" screenshot "$out/$1.png" >/dev/null 2>&1

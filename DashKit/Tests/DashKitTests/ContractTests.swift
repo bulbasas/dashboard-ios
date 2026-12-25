@@ -180,13 +180,13 @@ final class ContractTests: XCTestCase {
         XCTAssertNil(first.object["pause_id"])
 
         // The answer was lost and the form was changed, also over a restart: the same request to the letter, the rest as a change.
-        let draft = ProjectDraft(id: nil, before: ProjectForm(kinds: true), form: form, sent: ProjectSent(title: "Sodas", known: [], fields: first, form: form), key: "k-1")
+        let draft = ProjectDraft(id: nil, before: ProjectForm(kinds: true), form: form, sent: ProjectSent.trying(first, form, known: [], after: nil), key: "k-1")
         let read = try JSONDecoder().decode(ProjectDraft.self, from: JSONEncoder().encode(draft))
         XCTAssertEqual(read, draft)
         var later = read.form
         later.why = "Uogoms"
         XCTAssertEqual(ProjectStep.next(later, sent: read.sent, key: "k-1", pausing: 5, telling), .again(first))
-        XCTAssertEqual(later.changes(from: try XCTUnwrap(read.sent?.form)), .object(["why": .string("Uogoms")]))
+        XCTAssertEqual(try XCTUnwrap(read.sent).changes(to: later, over: form), .object(["why": .string("Uogoms")]))
 
         // Over the limit nothing was written: the same key, and the goal that gives way.
         guard case .send(let paused) = ProjectStep.next(form, sent: nil, key: "k-1", pausing: 5, telling) else { return XCTFail("a refusal is an answer") }
@@ -199,15 +199,73 @@ final class ContractTests: XCTestCase {
         for features in [ServerFeatures(), .current] {
             guard case .send(let fields) = ProjectStep.next(form, sent: nil, key: "k-1", pausing: 5, features) else { return XCTFail("nothing was sent before") }
             XCTAssertEqual(fields, form.created())
-            let sent = ProjectSent(title: "Sodas", known: [7], fields: fields, form: form)
+            let sent = ProjectSent.trying(fields, form, known: [7], after: nil)
             XCTAssertFalse(sent.hasKey)
             XCTAssertEqual(ProjectStep.next(form, sent: sent, key: "k-1", features), .look)
             // The server learned the keys meanwhile: that try had none.
             XCTAssertEqual(ProjectStep.next(form, sent: sent, key: "k-1", telling), .look)
             // It went back to the older version: the key would be refused.
-            let keyed = ProjectSent(title: "Sodas", known: [7], fields: fields.merging(.object(["client_id": .string("k-1")])), form: form)
+            let keyed = ProjectSent.trying(fields.merging(.object(["client_id": .string("k-1")])), form, known: [7], after: nil)
             XCTAssertEqual(ProjectStep.next(form, sent: keyed, key: "k-1", features), .look)
         }
+    }
+
+    /// The answer to a change was lost too, and the person typed the first title again: the project as it is decides.
+    func testALostChangeOfANewProject() {
+        var first = ProjectForm(kinds: true)
+        first.title = "Sodas"
+        var second = first
+        second.title = "Daržas"
+        var sent = ProjectSent.trying(.object([:]), first, known: [], after: nil)
+        sent.made = 7
+        sent.forms.append(second)
+        for features in [telling, .current] { XCTAssertEqual(ProjectStep.next(second, sent: sent, key: "k-1", features), .change(7)) }
+
+        var there = second
+        there.notes = "Parašyta kitur"
+        XCTAssertEqual(sent.changes(to: first, over: there), .object(["title": .string("Sodas")]))
+        XCTAssertEqual(sent.changes(to: second, over: there), .object([:]))
+        // It had not got through.
+        XCTAssertEqual(sent.changes(to: second, over: first), .object(["title": .string("Daržas")]))
+    }
+
+    /// A refusal after a lost answer says nothing of the lost one, unless the server has looked for the key.
+    func testARefusalAfterALostAnswer() throws {
+        var form = ProjectForm(kinds: true)
+        form.title = "Sodas"
+        let fields = ProjectStep.fields(form, key: "k-1", telling)
+        let lost = ProjectSent.trying(fields, form, known: [7], after: nil)
+        let refused = try XCTUnwrap(Refusal(status: 400, answer: json(#"{"error":{"code":"validation","field":"area"}}"#)))
+        XCTAssertNil(ProjectSent.left(refused, before: nil))
+        let left = try XCTUnwrap(ProjectSent.left(refused, before: lost))
+        var other = form
+        other.title = "Daržas"
+        // The corrected form under the same key, and on a server without keys the list first.
+        XCTAssertEqual(ProjectStep.next(other, sent: left, key: "k-1", telling), .send(ProjectStep.fields(other, key: "k-1", telling)))
+        XCTAssertEqual(ProjectStep.next(other, sent: left, key: "k-1", .current), .look)
+        // Both titles are looked for.
+        let both = ProjectSent.trying(ProjectStep.fields(other, key: "k-1", telling), other, known: [], after: left)
+        XCTAssertFalse(both.refused)
+        for title in ["Sodas", "Daržas"] {
+            XCTAssertEqual(both.twin(in: ProjectInfo.list(json(#"{"items":[{"id":7,"title":"\#(title)"},{"id":9,"title":"\#(title)"}]}"#)))?.id, 9)
+        }
+        let full = try XCTUnwrap(Refusal(status: 409, answer: json(#"{"error":{"code":"limit_projects","details":{"limit":5,"items":[]}}}"#)))
+        XCTAssertNil(ProjectSent.left(full, before: lost))
+    }
+
+    func testPauseIsOnlyForAnActiveGoal() {
+        var form = ProjectForm(kinds: true)
+        form.title = "Sodas"
+        XCTAssertNil(ProjectStep.fields(form, key: "k", pausing: 5, telling).object["pause_id"])
+        form.status = .active
+        let paused = ProjectStep.fields(form, key: "k", pausing: 5, telling)
+        XCTAssertEqual(paused["pause_id"].int, 5)
+        form.kind = .program
+        XCTAssertNil(ProjectStep.fields(form, key: "k", pausing: 5, telling).object["pause_id"])
+        // A server that takes the key and not the pause does not get the old request.
+        form.kind = .goal
+        let half = ServerFeatures(overview: json(#"{"features":["board","project_kinds","project_client_id"]}"#))
+        XCTAssertEqual(ProjectStep.next(form, sent: ProjectSent.trying(paused, form, known: [], after: nil), key: "k", half), .look)
     }
 
     func testAKeyUsedBefore() throws {
@@ -234,7 +292,7 @@ final class ContractTests: XCTestCase {
     }
 
     func testANewProjectWithoutAnAnswer() throws {
-        let sent = ProjectSent(title: "Sodas", known: [7])
+        let sent = ProjectSent(titles: ["Sodas"], known: [7])
         // One of the same title that was there before is another one.
         XCTAssertNil(sent.twin(in: ProjectInfo.list(json(#"{"items":[{"id":7,"title":"Sodas"},{"id":8,"title":"Tvora"}]}"#))))
         XCTAssertEqual(sent.twin(in: ProjectInfo.list(json(#"{"items":[{"id":7,"title":"Sodas"},{"id":9,"title":"Sodas"}]}"#)))?.id, 9)

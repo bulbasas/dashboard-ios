@@ -90,7 +90,7 @@ final class Resource {
     }
 
     /// No such address, or a word in the question the server does not take.
-    private static func isUnknown(_ error: any Error) -> Bool {
+    static func isUnknown(_ error: any Error) -> Bool {
         switch error {
         case APIError.server(404, _), APIError.server(405, _): return true
         case APIError.refused(let refusal): return refusal.code == "validation"

@@ -298,11 +298,12 @@ struct ListsScreen: View {
     }
 
     private func load() async {
+        let began = Date()
         async let a: Void = overview.load("/api/tasks/overview", model: model)
         async let b: Void = areas.load("/api/tasks/areas", model: model)
         async let c: Void = projects.load(TaskCalls.projects, model: model)
         _ = await (a, b, c)
-        if !overview.json.isNull { center.learn(overview: overview.json) }
+        center.learn(overview: overview.json, fresh: overview.isFresh(since: began))
     }
 }
 
