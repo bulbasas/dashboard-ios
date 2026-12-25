@@ -19,6 +19,14 @@ final class AppModel {
     private static let tokenKey = "token"
 
     init() {
+        #if DEBUG
+        if Demo.isOn {
+            Demo.begin()
+            api = API(base: Demo.address, token: "demo")
+            tab = .tasks
+            return
+        }
+        #endif
         if let text = UserDefaults.standard.string(forKey: Self.serverKey), let url = URL(string: text),
            let token = Keychain.get(Self.tokenKey) {
             api = API(base: url, token: token)

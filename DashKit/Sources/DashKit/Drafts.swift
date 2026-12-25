@@ -152,6 +152,25 @@ public struct HiddenRows: Equatable, Sendable {
     }
 }
 
+/// A new project that went to the server and got no answer: it may be there already.
+public struct ProjectSent: Codable, Equatable, Sendable {
+    public var title: String
+    /// The projects there were before.
+    public var known: Set<Int>
+    /// The list was read after that and did not have it: the person was told and may send again.
+    public var looked = false
+
+    public init(title: String, known: Set<Int>) {
+        self.title = title
+        self.known = known
+    }
+
+    /// The project that came out of it.
+    public func twin(in list: [ProjectInfo]) -> ProjectInfo? {
+        list.first { $0.title.trimmed == title.trimmed && !known.contains($0.id) }
+    }
+}
+
 /// The form of a project that was not sent yet: a new one, or the changes of a saved one.
 public struct ProjectDraft: Codable, Equatable, Sendable {
     /// None for a new project.
@@ -159,8 +178,11 @@ public struct ProjectDraft: Codable, Equatable, Sendable {
     /// The project when the change was begun.
     public var before: ProjectForm
     public var form: ProjectForm
+    /// It was sent already, and the answer never came.
+    public var sent: ProjectSent?
 
-    public init(id: Int?, before: ProjectForm, form: ProjectForm) {
+    public init(id: Int?, before: ProjectForm, form: ProjectForm, sent: ProjectSent? = nil) {
+        self.sent = sent
         self.id = id
         self.before = before
         self.form = form

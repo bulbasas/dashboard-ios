@@ -149,6 +149,19 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(ProjectInfo.choices(list, own: nil, picked: nil).map(\.id), [8])
     }
 
+    func testANewProjectWithoutAnAnswer() throws {
+        let sent = ProjectSent(title: "Sodas", known: [7])
+        // One of the same title that was there before is another one.
+        XCTAssertNil(sent.twin(in: ProjectInfo.list(json(#"{"items":[{"id":7,"title":"Sodas"},{"id":8,"title":"Tvora"}]}"#))))
+        XCTAssertEqual(sent.twin(in: ProjectInfo.list(json(#"{"items":[{"id":7,"title":"Sodas"},{"id":9,"title":"Sodas"}]}"#)))?.id, 9)
+        // It outlives a restart, and a draft from before it opens.
+        let draft = ProjectDraft(id: nil, before: ProjectForm(), form: ProjectForm(), sent: sent)
+        XCTAssertEqual(try JSONDecoder().decode(ProjectDraft.self, from: JSONEncoder().encode(draft)).sent, sent)
+        var old = try JSON(data: JSONEncoder().encode(draft)).object
+        old["sent"] = nil
+        XCTAssertNil(try JSONDecoder().decode(ProjectDraft.self, from: JSONEncoder().encode(JSON.object(old))).sent)
+    }
+
     func testATickOnAClosedTask() {
         XCTAssertTrue(TaskCalls.tickedNothing(json(#"{"ok":true,"completed":[],"warnings":["…"]}"#)))
         XCTAssertFalse(TaskCalls.tickedNothing(json(#"{"ok":true,"completed":[{"id":3}]}"#)))

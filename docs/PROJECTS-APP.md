@@ -28,7 +28,11 @@ Asked of the server:
 - `POST /api/tasks/projects` over the limit of active goals cannot take a `pause_id`; the app only says so and the project can begin as a plan.
 - The board of the own tasks shows the closed ones of 14 days, a board of one project all of them: the column says only that there are more.
 
-- `POST /api/tasks/projects` has no key against repeating. After a lost answer the app looks for a new project with the same title before it sends again, and asks.
+- `POST /api/tasks/projects` has no key against repeating. The app writes down what it sends before it sends it. After a lost answer, also after a restart, it reads the list of projects: a new one with the same title is shown and nothing is sent; without one the person is told and may save again. The app never repeats the request by itself.
 - Nothing says what the server can do. The app asks for the board once and learns it from the answer; a field in the overview would be plainer.
 
 Left out of the app for now: moves without a connection, choosing tasks while a project is being created (`task_ids`).
+
+## Pictures of the screens
+
+`.github/workflows/shots.yml` opens the app in the simulator with `-demo YES` and taps through the board and the projects (`UITests/ShotsTests.swift`). `App/Demo.swift` answers instead of a server, with made-up data and without the network. All of it is inside `#if DEBUG`; `ios.yml` checks that the Release build has none of it.

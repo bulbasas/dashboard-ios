@@ -328,8 +328,8 @@ private struct ProjectEditor: View {
     /// Saved or thrown away: there is no draft to keep any more.
     @State private var finished = false
     @State private var opened = false
-    /// The answer about a new project was lost: it may be there already, under this title.
-    @State private var unsure: String?
+    /// The answer about a new project was lost: it may be there already. Lies on the disk before the request goes out.
+    @State private var sent: ProjectSent?
     @State private var twin: ProjectInfo?
     @State private var areas = Resource()
     @State private var busy = false
@@ -426,12 +426,15 @@ private struct ProjectEditor: View {
                 }
             }
             .task { await areas.load("/api/tasks/areas", model: model) }
-            .onAppear { restore() }
+            .task {
+                restore()
+                if sent != nil { await look() }
+            }
             .askToDiscard($leaving, keep: later, discard: { discard() })
             .confirmationDialog("Toks projektas jau sukurtas", isPresented: Binding(get: { twin != nil }, set: { if !$0 { twin = nil } }), titleVisibility: .visible) {
                 Button("Palikti sukurtą") { discard() }
                 Button("Kurti dar vieną") {
-                    unsure = nil
+                    sent = nil
                     Task { await save() }
                 }
                 Button("Atšaukti", role: .cancel) {}
@@ -473,12 +476,39 @@ private struct ProjectEditor: View {
         guard let old = Drafts.projects.first(where: { $0.id == id }) else { return }
         form = old.form.rebased(from: old.before, onto: before)
         if !kinds { form.kind = nil }
+        if id == nil { sent = old.sent }
+    }
+
+    /// Reads the projects again: did the one without an answer get there? Nothing is sent from here.
+    /// True: the list came and does not have it.
+    @discardableResult
+    private func look() async -> Bool {
+        guard let api = model.api, let was = sent, !busy else { return false }
+        var absent = false
+        busy = true
+        defer { busy = false }
+        do {
+            let list = ProjectInfo.list(try await api.run(TaskCalls.projects))
+            if let same = was.twin(in: list) {
+                twin = same
+            } else {
+                absent = true
+                sent?.looked = true
+                problem = "Atsakymo nebuvo, bet sąraše tokio projekto nėra. Jei reikia, išsaugok dar kartą"
+            }
+        } catch APIError.unauthorized {
+            model.expire()
+        } catch {
+            problem = "Neaišku, ar projektas sukurtas. Išsaugant pirma bus patikrintas sąrašas. \(TaskCenter.words(error))"
+        }
+        keep()
+        return absent
     }
 
     private func keep() {
         let others = Drafts.projects.filter { $0.id != id }
         switch DraftStep.next(opened: opened, finished: finished, changed: dirty) {
-        case .keep: Drafts.projects = others + [ProjectDraft(id: id, before: before, form: form)]
+        case .keep: Drafts.projects = others + [ProjectDraft(id: id, before: before, form: form, sent: sent)]
         case .drop: Drafts.projects = others
         case .wait: break
         }
@@ -497,7 +527,7 @@ private struct ProjectEditor: View {
 
     private func discard() {
         forget()
-        if twin != nil || unsure != nil { center.changed() }
+        if twin != nil || sent != nil { center.changed() }
         dismiss()
     }
 
@@ -521,26 +551,17 @@ private struct ProjectEditor: View {
             return
         }
         if let pausing { fields = fields.merging(.object(["pause_id": .number(Double(pausing))])) }
+        if let was = sent {
+            // Before a repeat the list is read anew, and the first time only read.
+            guard await look(), was.looked else { return }
+            problem = nil
+        }
         busy = true
         defer { busy = false }
-        // An expired sign-in closes everything: what was typed is on the disk by then.
+        if id == nil { sent = ProjectSent(title: fields["title"].string ?? form.title, known: sent?.known ?? known) }
+        // An expired sign-in closes everything, and the app may be stopped before the answer: all of it is on the disk by then.
         keep()
-        do {
-            if let title = unsure {
-                let list = ProjectInfo.list(try await api.run(TaskCalls.projects))
-                if let same = list.first(where: { $0.title == title && !known.contains($0.id) }) {
-                    twin = same
-                    return
-                }
-                unsure = nil
-            }
-        } catch APIError.unauthorized {
-            model.expire()
-            return
-        } catch {
-            problem = TaskCenter.words(error)
-            return
-        }
+        var lost = false
         do {
             let answer = try await api.run(id.map { TaskCalls.changeProject($0, fields) } ?? TaskCalls.addProject(fields))
             var said = id == nil ? "Sukurta: \(form.title)" : "Išsaugota: \(form.title)"
@@ -551,15 +572,18 @@ private struct ProjectEditor: View {
             forget()
             dismiss()
         } catch APIError.unauthorized {
+            sent = nil
+            keep()
             model.expire()
         } catch {
             problem = TaskCenter.words(error)
-            if id == nil {
-                // Only a refusal in the words of the server means that nothing was written.
-                if case APIError.refused = error { unsure = nil } else { unsure = fields["title"].string }
-            }
+            // Only a refusal in the words of the server means that nothing was written.
+            if case APIError.refused(let refusal) = error, refusal.status < 500 { sent = nil } else { lost = id == nil }
+            keep()
             // A new project cannot make room by itself: it may begin as a plan.
             if id != nil, case APIError.refused(let refusal) = error, refusal.code.hasPrefix("limit_"), !refusal.choices.isEmpty { crowded = refusal }
         }
+        busy = false
+        if lost { await look() }
     }
 }

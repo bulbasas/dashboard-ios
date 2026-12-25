@@ -61,8 +61,28 @@ targets:
         com.apple.developer.healthkit.background-delivery: true
     dependencies:
       - package: DashKit
+  # Taps through the app with made-up data and takes pictures; see .github/workflows/shots.yml.
+  DashUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.manodiena.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: Dash
 schemes:
   Dash:
     build:
       targets:
         Dash: all
+  Shots:
+    build:
+      targets:
+        Dash: all
+        DashUITests: [test]
+    test:
+      config: Debug
+      targets: [DashUITests]

@@ -40,6 +40,9 @@ final class API: Sendable {
         c.urlCache = nil
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.timeoutIntervalForRequest = 30
+        #if DEBUG
+        if Demo.isOn { c.protocolClasses = [DemoServer.self] }
+        #endif
         return c
     }
 
